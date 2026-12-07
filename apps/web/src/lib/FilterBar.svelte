@@ -222,9 +222,9 @@
               onclick={() => (openDim = openDim === dim.facet ? null : dim.facet)}
             >
               {dim.label}
-              {#if selectedOf(dim.facet).length > 0}<span class="badge"
-                  >{selectedOf(dim.facet).length}</span
-                >{/if}
+              {#if selectedOf(dim.facet).length > 0}<span class="badge">
+                  {selectedOf(dim.facet).length}
+                </span>{/if}
             </button>
             {#if openDim === dim.facet}
               <ul class="values" data-testid={`values-${dim.facet}`}>
