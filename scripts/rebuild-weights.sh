@@ -11,7 +11,9 @@ load_env "$ENV"
 
 job() {
   pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
+  # The rebuild holds the whole corpus in memory, which overruns Node's ~4GB default heap.
   DATABASE_URL="$DATABASE_URL" \
+    NODE_OPTIONS="--max-old-space-size=12288" \
     pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline rebuild-weights
 }
 
