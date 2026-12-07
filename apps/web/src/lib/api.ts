@@ -42,6 +42,7 @@ const RETRY_STATUSES = new Set([429, 502, 503, 504]);
 
 export const NETWORK_ERROR_MESSAGE =
   'Could not reach randomify. Check your connection and try again.';
+export const BUSY_MESSAGE = 'randomify is busy right now. Try again in a moment.';
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -59,7 +60,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /** Milliseconds requested by a Retry-After header in seconds, capped; null when absent. */
 function retryAfterMs(res: Response): number | null {
-  const seconds = Number(res.headers.get('retry-after'));
+  const raw = res.headers.get('retry-after');
+  if (raw === null || raw.trim() === '') return null;
+  const seconds = Number(raw);
   if (!Number.isFinite(seconds) || seconds < 0) return null;
   return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
 }
@@ -81,7 +84,8 @@ async function fetchWithRetry(url: string, init: RequestInit = {}): Promise<Resp
       await sleep(BASE_BACKOFF_MS * 2 ** (attempt - 1), init.signal ?? undefined);
       continue;
     }
-    if (last || !RETRY_STATUSES.has(res.status)) return res;
+    if (!RETRY_STATUSES.has(res.status)) return res;
+    if (last) throw new Error(BUSY_MESSAGE);
     await sleep(
       retryAfterMs(res) ?? BASE_BACKOFF_MS * 2 ** (attempt - 1),
       init.signal ?? undefined,

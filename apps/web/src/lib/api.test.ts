@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NETWORK_ERROR_MESSAGE, spin } from './api.js';
+import { BUSY_MESSAGE, NETWORK_ERROR_MESSAGE, spin } from './api.js';
 import { RecentArtists } from './recent.js';
 
 const SONG_BODY = { song: null, facet: 'genre' };
@@ -37,6 +37,27 @@ describe('spin retry', () => {
 
     await expect(spin(new RecentArtists())).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off before retrying a retryable status without Retry-After', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(json(SONG_BODY));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const started = Date.now();
+    await expect(spin(new RecentArtists())).resolves.toBeNull();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(280);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows a busy message when a retryable status persists', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(spin(new RecentArtists())).rejects.toThrow(BUSY_MESSAGE);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('does not retry a client error', async () => {
