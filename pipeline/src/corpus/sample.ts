@@ -115,8 +115,8 @@ export function buildFacetCatalog(rows: readonly SampleRecordingRow[]): FacetCat
 /**
  * Build the strict-filter serving tables from the streamable set: backfill sparse
  * facets, then derive the per-recording sample rows and the unfiltered facet
- * catalog. The one place both corpus entry points (build-corpus, rebuild-weights)
- * assemble these, so the backfill-then-sample sequence cannot drift between them.
+ * catalog. The weight rebuild computes the same tables in SQL (weights-sql.ts),
+ * and weights-sql.test.ts holds the two to the same output.
  * The unfiltered prefix-sum walk deliberately keeps the original (un-backfilled)
  * facets, so weights are still built from the raw streamable set, not here.
  */

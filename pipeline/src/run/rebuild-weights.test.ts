@@ -128,7 +128,7 @@ describe('rebuildWeights', () => {
     // check the live tables were never touched.
     const failing: SqlClient = {
       query: (sql, params) => {
-        if (sql.startsWith('ANALYZE')) throw new Error('boom');
+        if (sql === 'ANALYZE facet_catalog') throw new Error('boom');
         return db.query(sql, params);
       },
     };
