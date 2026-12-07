@@ -1,5 +1,5 @@
 import { bulkUpsert, toPgArray } from './bulk.js';
-import { applySchema, type CorpusData, type SqlClient } from './export.js';
+import { applySchema, type ServingRows, type SqlClient } from './export.js';
 
 /**
  * Incrementally upsert a batch of newly-resolved recordings into the serving
@@ -7,10 +7,7 @@ import { applySchema, type CorpusData, type SqlClient } from './export.js';
  * (unlike exportCorpus, which truncate-reloads the whole corpus). Weights are
  * not touched here; they are recomputed by the separate weight-rebuild job.
  */
-export async function upsertCorpus(
-  client: SqlClient,
-  data: Pick<CorpusData, 'artists' | 'releaseGroups' | 'recordings' | 'links'>,
-): Promise<void> {
+export async function upsertCorpus(client: SqlClient, data: ServingRows): Promise<void> {
   await applySchema(client);
 
   await bulkUpsert(

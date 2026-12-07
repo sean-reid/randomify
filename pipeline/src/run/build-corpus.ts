@@ -6,6 +6,7 @@ import type {
   CorpusLink,
   CorpusRecording,
   CorpusReleaseGroup,
+  ServingRows,
 } from '../corpus/export.js';
 import { buildWeights, type StreamableRecording } from '../corpus/weights.js';
 import { buildDerivedTables, decadeOf } from '../corpus/sample.js';
@@ -22,10 +23,10 @@ function deezerTrackId(url: string): string | null {
  * play a preview from and our anchor for the corpus. The full link row (exact
  * plus search fallbacks) is preserved so every platform still shows.
  */
-export function buildCorpusData(
+export function buildServingRows(
   recordings: readonly NormalizedRecording[],
   resolutionsByRecording: ReadonlyMap<string, Resolution[]>,
-): CorpusData {
+): ServingRows {
   const streamableRecordings = recordings.filter((recording) => {
     const resolutions = resolutionsByRecording.get(recording.recordingId) ?? [];
     // Require a Deezer match that actually has a preview: the app is
@@ -38,7 +39,6 @@ export function buildCorpusData(
   const releaseGroups = new Map<string, CorpusReleaseGroup>();
   const recordingRows: CorpusRecording[] = [];
   const links: CorpusLink[] = [];
-  const streamable: StreamableRecording[] = [];
 
   for (const recording of streamableRecordings) {
     // Preview, cover art, and year are carried on the Deezer exact link (the
@@ -100,24 +100,37 @@ export function buildCorpusData(
         });
       }
     }
-    streamable.push({
-      recordingId: recording.recordingId,
-      artistId: recording.artistId,
-      releaseGroupId: recording.releaseGroupId,
-      genres: recording.genres,
-      decade: decadeOf(year),
-      country: recording.country,
-      language: recording.language,
-    });
   }
 
-  // The unfiltered walk keeps the original (sparse) facets, so weights are built
-  // from the raw streamable set; the strict-filter tables use the backfilled set.
   return {
     artists: [...artists.values()],
     releaseGroups: [...releaseGroups.values()],
     recordings: recordingRows,
     links,
+  };
+}
+
+/** The serving rows plus the weight index over exactly those rows, for a full load. */
+export function buildCorpusData(
+  recordings: readonly NormalizedRecording[],
+  resolutionsByRecording: ReadonlyMap<string, Resolution[]>,
+): CorpusData {
+  const rows = buildServingRows(recordings, resolutionsByRecording);
+  const countryOf = new Map(rows.artists.map((a) => [a.id, a.country]));
+  const streamable: StreamableRecording[] = rows.recordings.map((r) => ({
+    recordingId: r.id,
+    artistId: r.artistId,
+    releaseGroupId: r.releaseGroupId,
+    genres: r.genres,
+    decade: decadeOf(r.year),
+    country: countryOf.get(r.artistId) ?? null,
+    language: r.language,
+  }));
+
+  // The unfiltered walk keeps the original (sparse) facets, so weights are built
+  // from the raw streamable set; the strict-filter tables use the backfilled set.
+  return {
+    ...rows,
     weights: buildWeights(streamable),
     ...buildDerivedTables(streamable),
   };
