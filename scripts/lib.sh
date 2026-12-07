@@ -17,14 +17,14 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/pnpm:$HOME/Libr
 # node version's bin (survives node upgrades). Without this the cron dies with
 # "pnpm: command not found" (exit 127) under launchd's minimal PATH.
 if [ -d "$HOME/.nvm/versions/node" ]; then
-  _nvm_bin="$(/bin/ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)"
+  _nvm_bin="$(/bin/ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)" || true
   [ -n "$_nvm_bin" ] && export PATH="$_nvm_bin:$PATH"
 fi
 
 # mise-managed node/pnpm, same idea as nvm above. Only numeric version dirs
 # are considered, so the global/latest aliases never win.
 if [ -d "$HOME/.local/share/mise/installs/node" ]; then
-  _mise_bin="$(/bin/ls -d "$HOME"/.local/share/mise/installs/node/[0-9]*/bin 2>/dev/null | sort -V | tail -1)"
+  _mise_bin="$(/bin/ls -d "$HOME"/.local/share/mise/installs/node/[0-9]*/bin 2>/dev/null | sort -V | tail -1)" || true
   [ -n "$_mise_bin" ] && export PATH="$_mise_bin:$PATH"
 fi
 
