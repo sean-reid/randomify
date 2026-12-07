@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/sean-reid/randomify/compare/v0.7.1...v0.7.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **scripts:** build the shared package before the pipeline ([#136](https://github.com/sean-reid/randomify/issues/136)) ([17c20c2](https://github.com/sean-reid/randomify/commit/17c20c2aed287c2f95ebfcec06d963a4cc58b47f))
+
 ## [0.7.1](https://github.com/sean-reid/randomify/compare/v0.7.0...v0.7.1) (2026-12-07)
 
 
