@@ -45,7 +45,7 @@ job() {
   tar xjf "$SCRATCH/mbdump-derived.tar.bz2" -C "$SCRATCH" "${members[@]}"
   rm -f "$SCRATCH/mbdump-derived.tar.bz2"
 
-  pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline build >/dev/null
+  pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
   # Extracting the full MusicBrainz candidate set builds a large in-memory array
   # (prioritize needs the whole set at once), which overran Node's ~4GB default
   # heap and aborted (SIGABRT / OOM) as the dump grew. This box has 36GB, so give
