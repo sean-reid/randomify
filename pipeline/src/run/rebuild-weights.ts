@@ -1,14 +1,6 @@
-import {
-  applyWeightSchema,
-  insertFacetCatalog,
-  insertSampleRecordings,
-  insertWeights,
-  withTransaction,
-  type SqlClient,
-} from '../corpus/export.js';
+import { applyWeightSchema, withTransaction, type SqlClient } from '../corpus/export.js';
 import { WEIGHT_TABLES } from '../corpus/schema.js';
-import { buildWeights, type StreamableRecording } from '../corpus/weights.js';
-import { buildDerivedTables, decadeOf } from '../corpus/sample.js';
+import { fillWeightTables } from '../corpus/weights-sql.js';
 
 const SCRATCH_SCHEMA = 'weights_next';
 const SWAP_ATTEMPTS = 5;
@@ -23,42 +15,22 @@ const SWAP_ATTEMPTS = 5;
  * its own (daily) cadence because it is O(corpus).
  */
 export async function rebuildWeights(client: SqlClient): Promise<{ recordings: number }> {
-  const { rows } = await client.query(
-    `SELECT r.id AS recording_id, r.artist_id, r.release_group_id, r.genres,
-            r.year, r.language, a.country
-     FROM recording r JOIN artist a ON a.id = r.artist_id`,
-  );
-
-  const streamable: StreamableRecording[] = rows.map((row) => ({
-    recordingId: String(row.recording_id),
-    artistId: String(row.artist_id),
-    releaseGroupId: String(row.release_group_id),
-    genres: Array.isArray(row.genres) ? row.genres.map(String) : [],
-    decade: decadeOf(row.year == null ? null : Number(row.year)),
-    country: row.country == null ? null : String(row.country),
-    language: row.language == null ? null : String(row.language),
-  }));
-
-  const weights = buildWeights(streamable);
-  const { sampleRecordings, facetCatalog } = buildDerivedTables(streamable);
-
   await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA} CASCADE`);
   await client.query(`CREATE SCHEMA ${SCRATCH_SCHEMA}`);
-  await withTransaction(client, async (tx) => {
+  const recordings = await withTransaction(client, async (tx) => {
     await tx.query(`SET LOCAL search_path TO ${SCRATCH_SCHEMA}`);
     await applyWeightSchema(tx);
-    await insertWeights(tx, weights);
-    await insertSampleRecordings(tx, sampleRecordings);
-    await insertFacetCatalog(tx, facetCatalog);
+    const filled = await fillWeightTables(tx);
     // Planner statistics travel with the table, so the swapped-in copy plans
     // well from its first query.
     for (const table of WEIGHT_TABLES) await tx.query(`ANALYZE ${table}`);
+    return filled;
   });
 
   await swapIntoPublic(client);
   await client.query(`DROP SCHEMA ${SCRATCH_SCHEMA}`);
 
-  return { recordings: streamable.length };
+  return { recordings };
 }
 
 /**

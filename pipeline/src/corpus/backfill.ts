@@ -1,7 +1,7 @@
 import type { StreamableRecording } from './weights.js';
 
 /** Keep genre lists to the same size the release-group tagger produces (top 3). */
-const MAX_GENRES = 3;
+export const MAX_GENRES = 3;
 
 /**
  * Fill sparse recording-level facets so strict filtering has usable coverage,

@@ -128,7 +128,7 @@ describe('rebuildWeights', () => {
     // check the live tables were never touched.
     const failing: SqlClient = {
       query: (sql, params) => {
-        if (sql.startsWith('ANALYZE')) throw new Error('boom');
+        if (sql === 'ANALYZE facet_catalog') throw new Error('boom');
         return db.query(sql, params);
       },
     };
@@ -137,6 +137,36 @@ describe('rebuildWeights', () => {
       `SELECT count(*)::int AS n FROM release_group_recording`,
     );
     expect(n.rows[0]!.n).toBe(3);
+  });
+
+  it('indexes one snapshot when a recording lands mid-build', async () => {
+    const db = new PGlite();
+    await upsertCorpus(client(db), corpus);
+    let injected = false;
+    const racing: SqlClient = {
+      query: async (sql, params) => {
+        const result = await db.query<Record<string, unknown>>(sql, params);
+        if (sql.includes('CREATE TEMP TABLE wb_streamable')) {
+          injected = true;
+          await db.query(
+            `INSERT INTO public.recording (id, artist_id, release_group_id, title, genres)
+             VALUES ('late', 'a1', 'rg1', 'Late', '{late}')`,
+          );
+        }
+        return result;
+      },
+    };
+
+    const summary = await rebuildWeights(racing);
+    expect(injected).toBe(true);
+    expect(summary.recordings).toBe(3);
+    const { rows } = await db.query<Record<string, number>>(
+      `SELECT (SELECT count(*)::int FROM release_group_recording) AS walk,
+              (SELECT count(*)::int FROM sample_recording) AS sample,
+              (SELECT count(*)::int FROM facet_value WHERE facet_id = 'late') AS facets,
+              (SELECT count(*)::int FROM facet_catalog WHERE value = 'late') AS catalog`,
+    );
+    expect(rows[0]).toEqual({ walk: 3, sample: 3, facets: 0, catalog: 0 });
   });
 
   it('works on a corpus that has never had a weight index', async () => {
