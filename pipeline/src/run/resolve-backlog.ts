@@ -5,7 +5,7 @@ import { evaluateHealth, type HealthVerdict, type RunMetrics } from '../resolver
 import { RESOLVERS } from '../resolvers/registry.js';
 import type { PlatformResolver } from '../resolvers/types.js';
 import { markResolved, selectUnresolved } from './backlog.js';
-import { buildCorpusData } from './build-corpus.js';
+import { buildServingRows } from './build-corpus.js';
 import { resolveAll, type ResolutionCache } from './resolve-batch.js';
 
 /**
@@ -83,7 +83,7 @@ export async function resolveBacklog(
       options.cache ? { cache: options.cache } : {},
     );
 
-    const corpus = buildCorpusData(sub, resolutionsByRecording);
+    const corpus = buildServingRows(sub, resolutionsByRecording);
     await upsertCorpus(client, corpus);
     await markResolved(
       client,

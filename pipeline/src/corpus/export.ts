@@ -69,11 +69,14 @@ export interface CorpusLink {
   confidence: number;
 }
 
-export interface CorpusData {
+export interface ServingRows {
   artists: CorpusArtist[];
   releaseGroups: CorpusReleaseGroup[];
   recordings: CorpusRecording[];
   links: CorpusLink[];
+}
+
+export interface CorpusData extends ServingRows {
   weights: CorpusWeights;
   sampleRecordings: SampleRecordingRow[];
   facetCatalog: FacetCatalogRow[];
