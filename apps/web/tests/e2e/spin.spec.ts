@@ -355,3 +355,27 @@ test('shows the initial when the cover fails to load', async ({ page }, testInfo
   await page.waitForTimeout(400);
   await page.screenshot({ path: testInfo.outputPath('cover-failed.png') });
 });
+
+test('retries a spin that fails at the network and still shows a song', async ({ page }) => {
+  let spins = 0;
+  await page.route('**/spin*', (route) => {
+    spins += 1;
+    return spins === 1 ? route.abort('internetdisconnected') : route.fallback();
+  });
+  await page.goto('/?genres=rock');
+  await expect(page.getByTestId('title')).toHaveText(SAMPLE_SPIN.song.title);
+  await expect(page.getByTestId('error')).toHaveCount(0);
+  expect(spins).toBeGreaterThan(1);
+});
+
+test('shows a readable message when the network stays down', async ({ page }, testInfo) => {
+  await page.route('**/spin*', (route) => route.abort('internetdisconnected'));
+  await page.goto('/?genres=rock');
+  await expect(page.getByTestId('error')).toHaveText(
+    'Could not reach randomify. Check your connection and try again.',
+  );
+  await page.screenshot({
+    path: testInfo.outputPath(`network-error-${testInfo.project.name}.png`),
+    fullPage: true,
+  });
+});
