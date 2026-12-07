@@ -21,6 +21,13 @@ if [ -d "$HOME/.nvm/versions/node" ]; then
   [ -n "$_nvm_bin" ] && export PATH="$_nvm_bin:$PATH"
 fi
 
+# mise-managed node/pnpm, same idea as nvm above. Only numeric version dirs
+# are considered, so the global/latest aliases never win.
+if [ -d "$HOME/.local/share/mise/installs/node" ]; then
+  _mise_bin="$(/bin/ls -d "$HOME"/.local/share/mise/installs/node/[0-9]*/bin 2>/dev/null | sort -V | tail -1)"
+  [ -n "$_mise_bin" ] && export PATH="$_mise_bin:$PATH"
+fi
+
 # load_env <env> - source data/musicbrainz/<env>.env (gitignored). Expected vars:
 #   DATABASE_URL    Neon connection string for this environment's corpus
 #   CANDIDATE_LIMIT cap on backlog candidates (1000 for dev/staging; unset = full, prod)
