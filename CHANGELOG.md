@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/sean-reid/randomify/compare/v0.7.0...v0.7.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **scripts:** put mise-managed node and pnpm on the launchd PATH ([#133](https://github.com/sean-reid/randomify/issues/133)) ([1bee275](https://github.com/sean-reid/randomify/commit/1bee2755422763ddcbb4c5759ef06e07ce693314))
+* **web:** retry a failed spin request before showing an error ([#134](https://github.com/sean-reid/randomify/issues/134)) ([c75ac4f](https://github.com/sean-reid/randomify/commit/c75ac4f09e4b42270849bd21d8e650cfdebc8744))
+
 ## [0.7.0](https://github.com/sean-reid/randomify/compare/v0.6.2...v0.7.0) (2026-11-06)
 
 
