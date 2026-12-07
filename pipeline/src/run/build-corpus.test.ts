@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCorpusData } from './build-corpus.js';
+import { buildCorpusData, buildServingRows } from './build-corpus.js';
 import type { NormalizedRecording } from '../ingest/ingest.js';
 import type { Resolution } from '../resolvers/types.js';
 
@@ -126,5 +126,40 @@ describe('buildCorpusData', () => {
     const corpus = buildCorpusData([rec('r1', 'a1')], new Map([['r1', [fallback('deezer')]]]));
     expect(corpus.recordings).toHaveLength(0);
     expect(corpus.weights.facetValues).toHaveLength(0);
+  });
+
+  it("takes a recording's country from its artist row, like the daily rebuild", () => {
+    const recordings = [{ ...rec('r1', 'a1'), country: 'US' }, rec('r2', 'a1')];
+    const corpus = buildCorpusData(
+      recordings,
+      new Map(recordings.map((r) => [r.recordingId, [exact('deezer')]])),
+    );
+    expect(corpus.artists.map((a) => a.country)).toEqual(['GB']);
+    const countries = corpus.weights.facetValues.filter((f) => f.facetType === 'country');
+    expect(countries.map((f) => f.facetId)).toEqual(['GB']);
+    expect(corpus.sampleRecordings.map((r) => r.country)).toEqual(['GB', 'GB']);
+  });
+});
+
+describe('buildServingRows', () => {
+  it('returns the same rows as the full load, without the weight index', () => {
+    const recordings = [rec('r1', 'a1'), rec('r2', 'a2')];
+    const resolutions = new Map<string, Resolution[]>([
+      ['r1', [exact('deezer'), fallback('pandora')]],
+      ['r2', [fallback('deezer')]],
+    ]);
+    const {
+      artists,
+      releaseGroups,
+      recordings: rows,
+      links,
+    } = buildCorpusData(recordings, resolutions);
+    expect(rows).toHaveLength(1);
+    expect(buildServingRows(recordings, resolutions)).toEqual({
+      artists,
+      releaseGroups,
+      recordings: rows,
+      links,
+    });
   });
 });
