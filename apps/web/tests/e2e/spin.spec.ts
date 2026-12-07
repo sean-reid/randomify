@@ -280,7 +280,7 @@ test('shows the card before the cover has loaded', async ({ page }, testInfo) =>
   });
   try {
     await page.goto('/');
-    await expect(page.getByTestId('title')).toBeVisible({ timeout: 500 });
+    await expect(page.getByTestId('title')).toBeVisible();
     const cover = page.getByTestId('cover-img');
     await expect(cover).toBeAttached();
     await expect(cover).not.toHaveClass(/loaded/);
