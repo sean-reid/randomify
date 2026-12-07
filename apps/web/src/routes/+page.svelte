@@ -849,6 +849,7 @@
   .error {
     color: #8a2b2b;
     font-size: 0.95rem;
+    text-align: center;
   }
 
   .notice {
