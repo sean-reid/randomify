@@ -389,33 +389,33 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
   {/snippet}
   {#snippet pauseIcon()}
-    <svg viewBox="0 0 24 24" aria-hidden="true"
-      ><path d="M6 5h4v14H6zM14 5h4v14h-4z" fill="currentColor" /></svg
-    >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 5h4v14H6zM14 5h4v14h-4z" fill="currentColor" />
+    </svg>
   {/snippet}
   {#snippet prevIcon()}
-    <svg viewBox="0 0 24 24" aria-hidden="true"
-      ><path
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
         d="M15 5l-7 7 7 7"
         fill="none"
         stroke="currentColor"
         stroke-width="2"
         stroke-linecap="round"
         stroke-linejoin="round"
-      /></svg
-    >
+      />
+    </svg>
   {/snippet}
   {#snippet nextIcon()}
-    <svg viewBox="0 0 24 24" aria-hidden="true"
-      ><path
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
         d="M9 5l7 7-7 7"
         fill="none"
         stroke="currentColor"
         stroke-width="2"
         stroke-linecap="round"
         stroke-linejoin="round"
-      /></svg
-    >
+      />
+    </svg>
   {/snippet}
 
   {#snippet coverArt(song: Song)}
