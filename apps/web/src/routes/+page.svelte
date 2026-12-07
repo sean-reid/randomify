@@ -10,9 +10,9 @@
     type SpinFilters,
     type SpinResponse,
   } from '@randomify/shared';
-  import { spin } from '$lib/api';
-  import { RecentArtists } from '$lib/recent';
-  import FilterBar from '$lib/FilterBar.svelte';
+  import { spin } from '#lib/api.js';
+  import { RecentArtists } from '#lib/recent.js';
+  import FilterBar from '#lib/FilterBar.svelte';
 
   // Covers already decoded this session; not reactive, read through `coverShown`.
   const decodedCovers = new Set<string>();
@@ -262,7 +262,7 @@
    * The prompt (and its button) is about to unmount, so move focus somewhere
    * stable instead of losing it to the body. */
   function clearFilters(): void {
-    void goto(page.url.pathname, { keepFocus: true, noScroll: true });
+    void goto(page.url.pathname, { reset: false });
     if (typeof document !== 'undefined') {
       (document.querySelector('[data-testid="shuffle"]') as HTMLElement | null)?.focus();
     }
@@ -271,7 +271,7 @@
   /** Write the filter set into the URL; the filter effect then re-discovers. */
   function applyFilters(next: SpinFilters): void {
     const query = new URLSearchParams(filtersToParams(next)).toString();
-    void goto(query ? `?${query}` : page.url.pathname, { keepFocus: true, noScroll: true });
+    void goto(query ? `?${query}` : page.url.pathname, { reset: false });
   }
 
   /** Forward in the deck, or discover a fresh song when at the front. */

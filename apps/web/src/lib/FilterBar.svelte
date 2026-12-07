@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { fetchFacets, searchArtists } from '$lib/api';
-  import { countryName, formatDecade, languageName } from '$lib/labels';
+  import { fetchFacets, searchArtists } from '#lib/api.js';
+  import { countryName, formatDecade, languageName } from '#lib/labels.js';
   import {
     hasFilters,
     type ArtistHit,

@@ -1,6 +1,6 @@
 <script lang="ts">
   import '../app.css';
-  import { resolveApiBase } from '$lib/api';
+  import { resolveApiBase } from '#lib/api.js';
 
   let { children } = $props();
 </script>
