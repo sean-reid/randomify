@@ -11,6 +11,7 @@
     type SpinResponse,
   } from '@randomify/shared';
   import { spin } from '#lib/api.js';
+  import { checkPreview, MAX_PREVIEW_FAILURES, PREVIEWS_DOWN_MESSAGE } from '#lib/preview.js';
   import { RecentArtists } from '#lib/recent.js';
   import FilterBar from '#lib/FilterBar.svelte';
 
@@ -146,21 +147,6 @@
     action();
   }
 
-  /**
-   * Preflight a preview without the browser logging a failed request: a manual
-   * redirect means a live preview resolves to an opaque redirect (302 to
-   * Deezer) and a dead one to our Worker's 404 - both clean fetch outcomes, no
-   * console error. Only validated previews are ever given to an <audio>.
-   */
-  async function isPreviewLive(proxyUrl: string): Promise<boolean> {
-    try {
-      const res = await fetch(proxyUrl, { redirect: 'manual' });
-      return res.type === 'opaqueredirect' || res.ok;
-    } catch {
-      return false;
-    }
-  }
-
   /** A committed (preflighted) preview failed at play time - rare, e.g. it went
    * unavailable since. Hide the player; never flash/skip. */
   function onPreviewError(): void {
@@ -203,6 +189,7 @@
     noMatch = false;
     try {
       let result: SpinResponse | null = null;
+      let failures = 0;
       for (let attempt = 0; attempt < 6 && !result; attempt += 1) {
         const candidate = await (prefetched ?? spin(recent, filters));
         if (stale()) return;
@@ -217,13 +204,22 @@
         // Only commit a song we can actually play: it must have a preview and it
         // must load. The cover loads alongside but never gates the card.
         const priming = primeCover(candidate.song.coverArtUrl);
-        const playable = url ? await isPreviewLive(url) : false;
+        const preview = url ? await checkPreview(url) : 'dead';
+        const playable = preview === 'live';
         if (playable) await Promise.race([priming, delay(80)]);
         if (stale()) return;
         if (playable) {
           result = candidate;
         } else {
-          recent.add(candidate.song.artistId);
+          if (preview === 'failed') {
+            failures += 1;
+            if (failures >= MAX_PREVIEW_FAILURES) {
+              error = PREVIEWS_DOWN_MESSAGE;
+              return;
+            }
+          } else {
+            recent.add(candidate.song.artistId);
+          }
           prefetched = spin(recent, filters);
         }
       }
@@ -276,12 +272,16 @@
 
   /** Forward in the deck, or discover a fresh song when at the front. */
   function next(): void {
-    if (index < history.length - 1) index += 1;
-    else void discover();
+    if (index < history.length - 1) {
+      error = null;
+      index += 1;
+    } else void discover();
   }
 
   function prev(): void {
-    if (canPrev) index -= 1;
+    if (!canPrev) return;
+    error = null;
+    index -= 1;
   }
 
   function togglePlay(): void {
@@ -418,6 +418,10 @@
     </svg>
   {/snippet}
 
+  {#snippet errorNotice(message: string)}
+    <p class="error" role="alert" data-testid="error">{message}</p>
+  {/snippet}
+
   {#snippet coverArt(song: Song)}
     {#key song.recordingId}
       <span>{initial(song)}</span>
@@ -520,13 +524,16 @@
           {/each}
         </ul>
       </article>
+      {#if error}
+        {@render errorNotice(error)}
+      {/if}
     {:else if noMatch}
       <div class="notice" role="status" data-testid="no-match">
         <p>No songs match these filters.</p>
         <button class="linklike" onclick={clearFilters}>Clear filters</button>
       </div>
     {:else if error}
-      <p class="error" role="alert" data-testid="error">{error}</p>
+      {@render errorNotice(error)}
     {:else}
       <div class="card placeholder" aria-hidden="true">
         <div class="cover"></div>
@@ -607,7 +614,8 @@
   .stage {
     width: 100%;
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
   }
 
   /* Visually hidden but available to screen readers (the live status node). */

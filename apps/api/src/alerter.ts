@@ -11,17 +11,22 @@ export type AlertMode =
 
 const WINDOW_MS = 10 * 60 * 1000;
 
-/** Best-effort ntfy push (high priority). No-op without a topic; never throws. */
+/** Best-effort ntfy push (high priority). Logs an undelivered alert; never throws.
+ * The topic is a secret, so neither it nor the push URL is logged. */
 export async function pushNtfy(env: Env, title: string, message: string): Promise<void> {
-  if (!env.NTFY_TOPIC) return;
+  if (!env.NTFY_TOPIC) {
+    console.error('alert not sent, NTFY_TOPIC is unset:', title);
+    return;
+  }
   try {
-    await fetch(`https://ntfy.sh/${env.NTFY_TOPIC}`, {
+    const res = await fetch(`https://ntfy.sh/${env.NTFY_TOPIC}`, {
       method: 'POST',
       headers: { Title: title, Priority: 'high', Tags: 'rotating_light' },
       body: message,
     });
-  } catch {
-    // Alerting is best-effort; a failed push must never affect the request path.
+    if (!res.ok) console.error('alert rejected by ntfy:', res.status, title);
+  } catch (err) {
+    console.error('alert push threw:', err instanceof Error ? err.name : 'unknown', title);
   }
 }
 

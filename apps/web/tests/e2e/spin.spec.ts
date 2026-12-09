@@ -122,9 +122,10 @@ test('skips a song with no preview and shows the next playable one', async ({ pa
   await expect(page.getByTestId('playpause')).toBeEnabled();
 });
 
-test('skips a song whose preview is dead and shows the next playable one', async ({ page }) => {
-  // The dead preview's proxy URL 404s; the manual-redirect preflight sees that
-  // and the song is never committed to the deck.
+test('skips several songs whose previews are dead and shows the next playable one', async ({
+  page,
+}) => {
+  // More 404s than the failed-lookup limit: a missing clip must not count as one.
   await page.route('**/dead-preview*', (route) =>
     route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' }),
   );
@@ -132,7 +133,7 @@ test('skips a song whose preview is dead and shows the next playable one', async
   let n = 0;
   await page.route('**/spin*', async (route) => {
     n += 1;
-    const dead = n === 1;
+    const dead = n <= 4;
     const body = {
       ...SAMPLE_SPIN,
       song: {
@@ -378,4 +379,67 @@ test('shows a readable message when the network stays down', async ({ page }, te
     path: testInfo.outputPath(`network-error-${testInfo.project.name}.png`),
     fullPage: true,
   });
+});
+
+test('stops after three failed preview lookups and recovers on the next shuffle', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/');
+  await expect(page.getByTestId('title')).toHaveText(SAMPLE_SPIN.song.title);
+
+  let down = true;
+  let lookups = 0;
+  await page.route('**/preview/*', (route) => {
+    lookups += 1;
+    return route.fulfill({
+      status: down ? 502 : 200,
+      headers: { 'access-control-allow-origin': '*' },
+      body: '',
+    });
+  });
+  await page.route('**/spin*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ...SAMPLE_SPIN,
+        song: {
+          ...SAMPLE_SPIN.song,
+          recordingId: 'proxied-1',
+          title: 'Proxied Song',
+          previewUrl: 'https://example.test/preview/1',
+        },
+      }),
+    }),
+  );
+
+  // The first shuffle plays the song prefetched before the outage.
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('prev')).toBeEnabled();
+  await expect(page.getByTestId('shuffle')).toBeEnabled();
+
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('error')).toHaveText(
+    'Song previews are unavailable right now. Try again in a few minutes.',
+  );
+  await expect(page.getByTestId('title')).toHaveText(SAMPLE_SPIN.song.title);
+  expect(lookups).toBe(3);
+  const links = await page.getByTestId('links').boundingBox();
+  const notice = await page.getByTestId('error').boundingBox();
+  expect(notice!.y).toBeGreaterThan(links!.y + links!.height);
+  await page.screenshot({
+    path: testInfo.outputPath(`previews-down-${testInfo.project.name}.png`),
+    fullPage: true,
+  });
+
+  await page.getByTestId('prev').click();
+  await expect(page.getByTestId('error')).toHaveCount(0);
+  await page.getByTestId('next').click();
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('error')).toBeVisible();
+
+  down = false;
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('title')).toHaveText('Proxied Song');
+  await expect(page.getByTestId('error')).toHaveCount(0);
 });

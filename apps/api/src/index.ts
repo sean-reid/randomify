@@ -41,7 +41,7 @@ function raiseAlert(env: Env, ctx: ExecutionContext, mode: string, detail: strin
     stub
       .fetch('https://do/notify', { method: 'POST', body: JSON.stringify({ mode, detail }) })
       .then(() => undefined)
-      .catch(() => undefined),
+      .catch((err: unknown) => console.error('alert not raised', mode, err)),
   );
 }
 

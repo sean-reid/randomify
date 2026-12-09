@@ -21,6 +21,12 @@ id = "b3a5910cfb044a3d99060c7784a40baf"
 [vars]
 NEON_ENDPOINT_ID = "ep-polished-unit-a6r88lo3"
 
+# Keep console output only; invocation logs would also store visitor metadata.
+# Named environments inherit this.
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 # Per-request telemetry (failure modes + spin/preview counts). Non-inheritable,
 # so declared per environment with its own dataset.
 [[analytics_engine_datasets]]
