@@ -122,9 +122,10 @@ test('skips a song with no preview and shows the next playable one', async ({ pa
   await expect(page.getByTestId('playpause')).toBeEnabled();
 });
 
-test('skips a song whose preview is dead and shows the next playable one', async ({ page }) => {
-  // The dead preview's proxy URL 404s; the manual-redirect preflight sees that
-  // and the song is never committed to the deck.
+test('skips several songs whose previews are dead and shows the next playable one', async ({
+  page,
+}) => {
+  // More 404s than the failed-lookup limit: a missing clip must not count as one.
   await page.route('**/dead-preview*', (route) =>
     route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' }),
   );
@@ -132,7 +133,7 @@ test('skips a song whose preview is dead and shows the next playable one', async
   let n = 0;
   await page.route('**/spin*', async (route) => {
     n += 1;
-    const dead = n === 1;
+    const dead = n <= 4;
     const body = {
       ...SAMPLE_SPIN,
       song: {
@@ -430,6 +431,12 @@ test('stops after three failed preview lookups and recovers on the next shuffle'
     path: testInfo.outputPath(`previews-down-${testInfo.project.name}.png`),
     fullPage: true,
   });
+
+  await page.getByTestId('prev').click();
+  await expect(page.getByTestId('error')).toHaveCount(0);
+  await page.getByTestId('next').click();
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('error')).toBeVisible();
 
   down = false;
   await page.getByTestId('shuffle').click();
