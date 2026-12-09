@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.3](https://github.com/sean-reid/randomify/compare/v0.7.2...v0.7.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **pipeline:** build the weight index inside Postgres ([#145](https://github.com/sean-reid/randomify/issues/145)) ([a59e60f](https://github.com/sean-reid/randomify/commit/a59e60fe062ef690ce5b942b741b683b6ce58e8a))
+* **scripts:** give the weight rebuild a 12GB heap ([#143](https://github.com/sean-reid/randomify/issues/143)) ([9c76b76](https://github.com/sean-reid/randomify/commit/9c76b7641044e12872bf6c78223a0d679a6a5693))
+* surface preview outages and undelivered alerts ([#149](https://github.com/sean-reid/randomify/issues/149)) ([e471c78](https://github.com/sean-reid/randomify/commit/e471c78e2663b8960978808741f3e15b101144f5))
+
+
+### Performance Improvements
+
+* **pipeline:** skip the weight index when resolving the backlog ([#146](https://github.com/sean-reid/randomify/issues/146)) ([c868655](https://github.com/sean-reid/randomify/commit/c868655515d0c552243fb14792753773f80b0af2))
+
 ## [0.7.2](https://github.com/sean-reid/randomify/compare/v0.7.1...v0.7.2) (2026-12-07)
 
 
