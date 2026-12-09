@@ -379,3 +379,60 @@ test('shows a readable message when the network stays down', async ({ page }, te
     fullPage: true,
   });
 });
+
+test('stops after three failed preview lookups and recovers on the next shuffle', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/');
+  await expect(page.getByTestId('title')).toHaveText(SAMPLE_SPIN.song.title);
+
+  let down = true;
+  let lookups = 0;
+  await page.route('**/preview/*', (route) => {
+    lookups += 1;
+    return route.fulfill({
+      status: down ? 502 : 200,
+      headers: { 'access-control-allow-origin': '*' },
+      body: '',
+    });
+  });
+  await page.route('**/spin*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ...SAMPLE_SPIN,
+        song: {
+          ...SAMPLE_SPIN.song,
+          recordingId: 'proxied-1',
+          title: 'Proxied Song',
+          previewUrl: 'https://example.test/preview/1',
+        },
+      }),
+    }),
+  );
+
+  // The first shuffle plays the song prefetched before the outage.
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('prev')).toBeEnabled();
+  await expect(page.getByTestId('shuffle')).toBeEnabled();
+
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('error')).toHaveText(
+    'Song previews are unavailable right now. Try again in a few minutes.',
+  );
+  await expect(page.getByTestId('title')).toHaveText(SAMPLE_SPIN.song.title);
+  expect(lookups).toBe(3);
+  const links = await page.getByTestId('links').boundingBox();
+  const notice = await page.getByTestId('error').boundingBox();
+  expect(notice!.y).toBeGreaterThan(links!.y + links!.height);
+  await page.screenshot({
+    path: testInfo.outputPath(`previews-down-${testInfo.project.name}.png`),
+    fullPage: true,
+  });
+
+  down = false;
+  await page.getByTestId('shuffle').click();
+  await expect(page.getByTestId('title')).toHaveText('Proxied Song');
+  await expect(page.getByTestId('error')).toHaveCount(0);
+});
