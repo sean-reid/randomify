@@ -16,7 +16,7 @@ const SWAP_ATTEMPTS = 5;
  */
 export async function rebuildWeights(client: SqlClient): Promise<{ recordings: number }> {
   await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA} CASCADE`);
-  await client.query(`CREATE SCHEMA ${SCRATCH_SCHEMA}`);
+  await client.query(`CREATE SCHEMA IF NOT EXISTS ${SCRATCH_SCHEMA}`);
   const recordings = await withTransaction(client, async (tx) => {
     await tx.query(`SET LOCAL search_path TO ${SCRATCH_SCHEMA}`);
     await applyWeightSchema(tx);
@@ -28,7 +28,7 @@ export async function rebuildWeights(client: SqlClient): Promise<{ recordings: n
   });
 
   await swapIntoPublic(client);
-  await client.query(`DROP SCHEMA ${SCRATCH_SCHEMA}`);
+  await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA}`);
 
   return { recordings };
 }

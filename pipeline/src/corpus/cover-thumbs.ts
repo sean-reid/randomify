@@ -165,7 +165,7 @@ export async function ensureCoverThumbIndex(client: SqlClient): Promise<void> {
   // A build cut off by a dropped connection leaves an invalid index that IF NOT EXISTS then skips.
   for (let attempt = 0; attempt < 2; attempt++) {
     if (await coverThumbIndexInvalid(client)) {
-      await client.query('DROP INDEX CONCURRENTLY recording_cover_thumb_todo');
+      await client.query('DROP INDEX CONCURRENTLY IF EXISTS recording_cover_thumb_todo');
     }
     await client.query(
       `CREATE INDEX CONCURRENTLY IF NOT EXISTS recording_cover_thumb_todo
