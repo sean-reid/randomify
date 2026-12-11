@@ -9,8 +9,22 @@ const TRANSIENT_NODE_CODES = new Set([
   'EAI_AGAIN',
 ]);
 
-/** SQLSTATEs for a server restart or a compute that is not ready to accept connections. */
-const TRANSIENT_SQLSTATES = new Set(['57P01', '57P02', '57P03', '53300']);
+/**
+ * SQLSTATEs for a lost connection, a server restart, or a compute not yet
+ * accepting connections. 08P01 (protocol violation) is left out: it repeats.
+ */
+const TRANSIENT_SQLSTATES = new Set([
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08007',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+]);
 
 const TRANSIENT_MESSAGES = [
   'Connection terminated unexpectedly',
@@ -31,7 +45,6 @@ export function isTransientPgError(error: unknown): boolean {
   const code = (error as { code?: unknown }).code;
   if (typeof code === 'string') {
     if (TRANSIENT_NODE_CODES.has(code) || TRANSIENT_SQLSTATES.has(code)) return true;
-    if (code.startsWith('08')) return true;
   }
   return TRANSIENT_MESSAGES.some((m) => error.message.includes(m));
 }

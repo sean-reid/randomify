@@ -32,6 +32,7 @@ describe('isTransientPgError', () => {
     ['duplicate key value violates unique constraint', '23505'],
     ['canceling statement due to lock timeout', '55P03'],
     ['getaddrinfo ENOTFOUND', 'ENOTFOUND'],
+    ['invalid message format', '08P01'],
   ])('treats %s (%s) as permanent', (message, code) => {
     expect(isTransientPgError(pgError(message, code))).toBe(false);
   });
