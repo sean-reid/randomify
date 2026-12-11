@@ -151,18 +151,27 @@ export async function fillCoverThumbs(
   return summary;
 }
 
-/** Partial index that shrinks as the fill completes. CONCURRENTLY cannot run in a transaction. */
-export async function ensureCoverThumbIndex(client: SqlClient): Promise<void> {
+async function coverThumbIndexInvalid(client: SqlClient): Promise<boolean> {
   const { rows } = await client.query(
     `SELECT i.indisvalid FROM pg_index i
      JOIN pg_class c ON c.oid = i.indexrelid
      WHERE c.relname = 'recording_cover_thumb_todo' AND c.relnamespace = current_schema()::regnamespace`,
   );
-  if (rows.length > 0 && rows[0]!.indisvalid === false) {
-    await client.query('DROP INDEX CONCURRENTLY recording_cover_thumb_todo');
+  return rows.length > 0 && rows[0]!.indisvalid === false;
+}
+
+/** Partial index that shrinks as the fill completes. CONCURRENTLY cannot run in a transaction. */
+export async function ensureCoverThumbIndex(client: SqlClient): Promise<void> {
+  // A build cut off by a dropped connection leaves an invalid index that IF NOT EXISTS then skips.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await coverThumbIndexInvalid(client)) {
+      await client.query('DROP INDEX CONCURRENTLY recording_cover_thumb_todo');
+    }
+    await client.query(
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS recording_cover_thumb_todo
+       ON recording (cover_art_url, id) WHERE cover_thumb IS NULL AND cover_art_url IS NOT NULL`,
+    );
+    if (!(await coverThumbIndexInvalid(client))) return;
   }
-  await client.query(
-    `CREATE INDEX CONCURRENTLY IF NOT EXISTS recording_cover_thumb_todo
-     ON recording (cover_art_url, id) WHERE cover_thumb IS NULL AND cover_art_url IS NOT NULL`,
-  );
+  throw new Error('recording_cover_thumb_todo is still invalid after a rebuild');
 }

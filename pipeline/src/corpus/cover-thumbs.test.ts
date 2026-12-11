@@ -284,6 +284,47 @@ describe('ensureCoverThumbIndex', () => {
     expect(r.rows).toEqual([{ indisvalid: true }]);
   });
 
+  /** Runs statements on `db`, but leaves the index invalid after the first `times` builds. */
+  function invalidatingBuilds(db: PGlite, times: number) {
+    const builds: string[] = [];
+    let left = times;
+    return {
+      builds,
+      client: {
+        async query(sql: string, params?: unknown[]) {
+          const result = await db.query<Record<string, unknown>>(sql, params);
+          if (sql.includes('CREATE INDEX CONCURRENTLY')) {
+            builds.push(sql);
+            if (left-- > 0) {
+              await db.query(
+                `UPDATE pg_index SET indisvalid = false
+                 WHERE indexrelid = 'recording_cover_thumb_todo'::regclass`,
+              );
+            }
+          }
+          return { rows: result.rows };
+        },
+      },
+    };
+  }
+
+  it('rebuilds an index that a build left invalid', async () => {
+    const db = await corpus([recording('r1', cover(1))]);
+    const { client, builds } = invalidatingBuilds(db, 1);
+    await ensureCoverThumbIndex(client);
+    expect(builds).toHaveLength(2);
+    const r = await db.query<{ indisvalid: boolean }>(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = 'recording_cover_thumb_todo'::regclass`,
+    );
+    expect(r.rows).toEqual([{ indisvalid: true }]);
+  });
+
+  it('fails when the index is still invalid after a rebuild', async () => {
+    const db = await corpus([recording('r1', cover(1))]);
+    const { client } = invalidatingBuilds(db, 2);
+    await expect(ensureCoverThumbIndex(client)).rejects.toThrow('still invalid');
+  });
+
   it('creates the partial index and is repeatable', async () => {
     const db = await corpus([recording('r1', cover(1))]);
     await ensureCoverThumbIndex(db);
