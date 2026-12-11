@@ -24,26 +24,24 @@ export interface LoadClientOptions {
   queryTimeoutMillis?: number;
   /** Start TCP keepalive probes after this many ms of socket silence (default 30s). */
   keepAliveInitialDelayMillis?: number;
+  /** Give up on a ROLLBACK after this many ms and discard the connection (default 10s). */
+  rollbackTimeoutMillis?: number;
   /** Waits before each retry of a statement or connect that failed transiently. */
   retryDelaysMs?: readonly number[];
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
-// pg reads a per-query query_timeout that @types/pg does not declare.
-const ROLLBACK: QueryConfig & { query_timeout: number } = {
-  text: 'ROLLBACK',
-  query_timeout: 10_000,
-};
 
 /**
  * Open a pooled Postgres client for a load job. A pool (rather than a single
  * long-lived Client) keeps a multi-hour load resilient: a connection dropped by
  * Neon is replaced on the next query instead of killing the run.
  *
- * Statements outside a transaction are retried on a dropped connection; every
- * such statement in the jobs is an upsert, an idempotent update, a read, or DDL
- * that fails loudly if repeated. A transaction is never retried, because its
- * body may not be safe to run twice; only acquiring its connection is.
+ * Statements outside a transaction are retried on a dropped connection, so
+ * every such statement must be safe to repeat: an upsert, an idempotent update,
+ * a read, or DDL guarded by IF EXISTS / IF NOT EXISTS. A transaction is never
+ * retried, because its body may not be safe to run twice; only acquiring its
+ * connection is.
  *
  * `transaction` pins one connection for the whole BEGIN..COMMIT, which a pool
  * requires: routing BEGIN/COMMIT through `pool.query` could land them on
@@ -67,6 +65,12 @@ export function createLoadClient(
   });
   // An idle pooled connection that drops emits here; without a listener the process crashes.
   pool.on('error', (error) => console.warn(`pg: idle connection dropped: ${error.message}`));
+
+  // pg reads a per-query query_timeout that @types/pg does not declare.
+  const rollback: QueryConfig & { query_timeout: number } = {
+    text: 'ROLLBACK',
+    query_timeout: options.rollbackTimeoutMillis ?? 10_000,
+  };
 
   const retry = {
     delaysMs: options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS,
@@ -101,7 +105,7 @@ export function createLoadClient(
           discard = lost ?? (error as Error);
         } else {
           try {
-            await conn.query(ROLLBACK);
+            await conn.query(rollback);
           } catch (rollbackError) {
             discard = rollbackError as Error;
           }

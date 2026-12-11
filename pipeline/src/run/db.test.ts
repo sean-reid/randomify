@@ -204,6 +204,27 @@ describe('createLoadClient', () => {
     expect(server.connections).toBe(2);
   });
 
+  it('gives up on a rollback that never completes and discards the connection', async () => {
+    server = await startFakeServer((_conn, sql) =>
+      sql === 'SELEC 1' ? 'error' : sql === 'ROLLBACK' ? 'hang' : 'ok',
+    );
+    client = createLoadClient(server.url, {
+      ...fast,
+      queryTimeoutMillis: 60_000,
+      rollbackTimeoutMillis: 200,
+    });
+
+    const started = Date.now();
+    const tx = client.transaction!(async (t) => {
+      await t.query('SELEC 1');
+    });
+    await expect(tx).rejects.toThrow('syntax error');
+    expect(Date.now() - started).toBeLessThan(5_000);
+
+    await expect(client.query('SELECT 2')).resolves.toEqual({ rows: [] });
+    expect(server.connections).toBe(2);
+  });
+
   it('rolls back a transaction that failed on bad SQL and keeps the connection', async () => {
     server = await startFakeServer((_conn, sql) => (sql === 'SELEC 1' ? 'error' : 'ok'));
     client = createLoadClient(server.url, fast);
