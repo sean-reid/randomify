@@ -1,5 +1,6 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import type { SqlClient } from '../corpus/export.js';
+import { isConnectionLost, withPgRetry } from './pg-retry.js';
 
 /** A pooled corpus client for the load jobs, plus a close handle. */
 export interface LoadClient extends SqlClient {
@@ -17,17 +18,31 @@ export interface LoadClientOptions {
    * hours of waiting. The pool transparently reopens on the next query.
    */
   idleTimeoutMillis?: number;
+  /** Give up on opening a connection after this many ms (default 30s, covers a Neon cold start). */
+  connectionTimeoutMillis?: number;
+  /** Fail any single statement still waiting for a reply after this many ms (default 20 min). */
+  queryTimeoutMillis?: number;
+  /** Start TCP keepalive probes after this many ms of socket silence (default 30s). */
+  keepAliveInitialDelayMillis?: number;
+  /** Waits before each retry of a statement or connect that failed transiently. */
+  retryDelaysMs?: readonly number[];
 }
+
+const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
 
 /**
  * Open a pooled Postgres client for a load job. A pool (rather than a single
  * long-lived Client) keeps a multi-hour load resilient: a connection dropped by
- * Neon is replaced transparently on the next query instead of killing the run.
+ * Neon is replaced on the next query instead of killing the run.
+ *
+ * Statements outside a transaction are retried on a dropped connection; every
+ * such statement in the jobs is an upsert, an idempotent update, a read, or DDL
+ * that fails loudly if repeated. A transaction is never retried, because its
+ * body may not be safe to run twice; only acquiring its connection is.
  *
  * `transaction` pins one connection for the whole BEGIN..COMMIT, which a pool
  * requires: routing BEGIN/COMMIT through `pool.query` could land them on
- * different connections and corrupt the transaction. `withTransaction` in the
- * corpus layer calls this, so the atomic corpus and weight swaps run pinned.
+ * different connections and corrupt the transaction.
  */
 export function createLoadClient(
   connectionString: string,
@@ -36,15 +51,38 @@ export function createLoadClient(
   const pool = new Pool({
     connectionString,
     max: options.max ?? 4,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
+    query_timeout: options.queryTimeoutMillis ?? 20 * 60_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: options.keepAliveInitialDelayMillis ?? 30_000,
     // allowExitOnIdle lets the process exit cleanly once the pool has drained.
     ...(options.idleTimeoutMillis != null
       ? { idleTimeoutMillis: options.idleTimeoutMillis, allowExitOnIdle: true }
       : {}),
   });
+  // An idle pooled connection that drops emits here; without a listener the process crashes.
+  pool.on('error', (error) => console.warn(`pg: idle connection dropped: ${error.message}`));
+
+  const retry = {
+    delaysMs: options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS,
+    onRetry: (error: unknown, attempt: number, delayMs: number) =>
+      console.warn(
+        `pg: transient error (${error instanceof Error ? error.message : String(error)}); retry ${attempt} in ${delayMs}ms`,
+      ),
+  };
+
   return {
-    query: (sql, params) => pool.query(sql, params).then((r) => ({ rows: r.rows })),
+    query: (sql, params) =>
+      withPgRetry(() => pool.query(sql, params), retry).then((r) => ({ rows: r.rows })),
     async transaction(fn) {
-      const conn = await pool.connect();
+      const conn: PoolClient = await withPgRetry(() => pool.connect(), retry);
+      // A checked-out client has no pool listener; an unheard socket error would crash the process.
+      let lost: Error | undefined;
+      const onError = (error: Error) => {
+        lost = error;
+      };
+      conn.on('error', onError);
+      let discard: Error | undefined;
       try {
         await conn.query('BEGIN');
         const tx: SqlClient = {
@@ -54,14 +92,20 @@ export function createLoadClient(
         await conn.query('COMMIT');
         return result;
       } catch (error) {
-        try {
-          await conn.query('ROLLBACK');
-        } catch {
-          // The connection may already be broken; release it below regardless.
+        if (lost || isConnectionLost(error)) {
+          discard = lost ?? (error as Error);
+        } else {
+          try {
+            await conn.query('ROLLBACK');
+          } catch (rollbackError) {
+            discard = rollbackError as Error;
+          }
         }
         throw error;
       } finally {
-        conn.release();
+        conn.off('error', onError);
+        // Releasing with an error destroys the connection instead of returning it to the pool.
+        conn.release(discard ?? lost);
       }
     },
     close: () => pool.end(),
