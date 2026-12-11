@@ -1,4 +1,4 @@
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import type { SqlClient } from '../corpus/export.js';
 import { isConnectionLost, withPgRetry } from './pg-retry.js';
 
@@ -29,6 +29,11 @@ export interface LoadClientOptions {
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+// pg reads a per-query query_timeout that @types/pg does not declare.
+const ROLLBACK: QueryConfig & { query_timeout: number } = {
+  text: 'ROLLBACK',
+  query_timeout: 10_000,
+};
 
 /**
  * Open a pooled Postgres client for a load job. A pool (rather than a single
@@ -96,7 +101,7 @@ export function createLoadClient(
           discard = lost ?? (error as Error);
         } else {
           try {
-            await conn.query('ROLLBACK');
+            await conn.query(ROLLBACK);
           } catch (rollbackError) {
             discard = rollbackError as Error;
           }

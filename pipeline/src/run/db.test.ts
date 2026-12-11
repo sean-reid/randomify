@@ -1,14 +1,16 @@
-import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import { Socket, createServer, type AddressInfo, type Server } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLoadClient, type LoadClient } from './db.js';
 
-type Reply = 'ok' | 'drop' | 'hang' | 'error';
+type Reply = 'ok' | 'drop' | 'reset' | 'hang' | 'error';
 
 interface FakeServer {
   url: string;
   connections: number;
   /** Simple-protocol statements received, tagged with the connection index. */
   queries: { conn: number; sql: string }[];
+  /** Send a TCP reset on every open connection. */
+  resetAll(): void;
   close(): Promise<void>;
 }
 
@@ -30,7 +32,8 @@ const syntaxError = message(
 /**
  * A Postgres wire-protocol server just complete enough for node-postgres to
  * connect and run simple-protocol statements, answering each one as `reply`
- * says: succeed, drop the socket, never answer, or return a syntax error.
+ * says: succeed, close the socket, reset it, never answer, or return a syntax
+ * error.
  */
 async function startFakeServer(
   reply: (conn: number, sql: string) => Reply,
@@ -41,6 +44,9 @@ async function startFakeServer(
     url: '',
     connections: 0,
     queries: [],
+    resetAll: () => {
+      for (const s of sockets) s.resetAndDestroy();
+    },
     close: () =>
       new Promise((resolve) => {
         for (const s of sockets) s.destroy();
@@ -83,6 +89,10 @@ async function startFakeServer(
         const action = reply(conn, sql);
         if (action === 'drop') {
           socket.destroy();
+          return;
+        }
+        if (action === 'reset') {
+          socket.resetAndDestroy();
           return;
         }
         if (action === 'hang') continue;
@@ -206,6 +216,45 @@ describe('createLoadClient', () => {
 
     await expect(client.query('SELECT 2')).resolves.toEqual({ rows: [] });
     expect(server.connections).toBe(1);
+  });
+
+  it('survives a connection reset inside a transaction and discards that connection', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    server = await startFakeServer((conn, sql) => (conn === 0 && sql !== 'BEGIN' ? 'reset' : 'ok'));
+    client = createLoadClient(server.url, fast);
+
+    const tx = client.transaction!(async (t) => {
+      await t.query('SELECT 1');
+    });
+    await expect(tx).rejects.toThrow();
+    expect(server.queries.filter((q) => q.sql === 'ROLLBACK')).toHaveLength(0);
+
+    await expect(client.query('SELECT 2')).resolves.toEqual({ rows: [] });
+    expect(server.connections).toBe(2);
+  });
+
+  it('survives an idle pooled connection being reset', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    server = await startFakeServer(() => 'ok');
+    client = createLoadClient(server.url, fast);
+
+    await client.query('SELECT 1');
+    server.resetAll();
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('idle connection dropped')),
+    );
+
+    await expect(client.query('SELECT 2')).resolves.toEqual({ rows: [] });
+    expect(server.connections).toBe(2);
+  });
+
+  it('turns on TCP keepalive for its connections', async () => {
+    const keepAlive = vi.spyOn(Socket.prototype, 'setKeepAlive');
+    server = await startFakeServer(() => 'ok');
+    client = createLoadClient(server.url, { ...fast, keepAliveInitialDelayMillis: 12_000 });
+
+    await client.query('SELECT 1');
+    expect(keepAlive).toHaveBeenCalledWith(true, 12_000);
   });
 
   it('commits a transaction on one connection', async () => {
