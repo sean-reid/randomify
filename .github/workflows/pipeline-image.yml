@@ -8,8 +8,16 @@ on:
       - 'packages/shared/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'turbo.json'
+      - 'tsconfig.base.json'
       - '.dockerignore'
       - '.github/workflows/pipeline-image.yml'
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
 
 concurrency:
   group: pipeline-image-${{ github.ref }}
@@ -21,15 +29,16 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build
         run: docker build -f pipeline/Dockerfile -t randomify-pipeline:ci .
 
       - name: Smoke test, job entrypoint
         run: |
-          set +e
-          out=$(docker run --rm randomify-pipeline:ci dist/run/cover-thumbs-cli.js 2>&1)
-          code=$?
+          code=0
+          out=$(docker run --rm randomify-pipeline:ci dist/run/cover-thumbs-cli.js 2>&1) || code=$?
           echo "$out"
           test "$code" -eq 1
           echo "$out" | grep -qx 'DATABASE_URL is required'
