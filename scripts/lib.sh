@@ -88,7 +88,7 @@ notify() {
 # failed, which only a caller passing needs-index treats as fatal.
 migrate_schema() {
   local code=0
-  DATABASE_URL="$DATABASE_URL" pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline migrate || code=$?
+  DATABASE_URL="$DATABASE_URL" pnpm --dir "$RANDOMIFY_REPO/pipeline" run migrate || code=$?
   if [ "$code" -eq 3 ] && [ "${1:-}" != needs-index ]; then
     echo "warning: cover-thumb index build failed; continuing" >&2
     return 0
