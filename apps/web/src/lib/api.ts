@@ -10,7 +10,7 @@ import type { RecentArtists } from './recent.js';
 /** The environment's API base, inlined at build time (see vite.config.ts). */
 declare const __RANDOMIFY_API__: string;
 
-/** Dev API for preview deployments (*.pages.dev) and other non-environment hosts. */
+/** Dev API for preview deployments (*.workers.dev) and other non-environment hosts. */
 const DEV_API = 'https://api.dev.randomify.net';
 
 /**
