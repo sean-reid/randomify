@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
-import { JOB_LOCK_IDS, withJobLock } from './job-lock.js';
+import { EXIT_LOCK_LOST, JOB_LOCK_IDS, withJobLock } from './job-lock.js';
 
 const locked = (value: boolean) => ({ column: 'locked', value: value ? 't' : 'f', oid: BOOL_OID });
 
@@ -21,6 +21,7 @@ describe('withJobLock', () => {
 
     await expect(withJobLock(server.url, 'weights', body)).resolves.toBe(true);
     expect(body).toHaveBeenCalledOnce();
+    expect(server.connections).toBe(1);
     expect(server.queries[0]?.sql).toMatch(
       new RegExp(`pg_try_advisory_lock\\(\\d+, ${JOB_LOCK_IDS.weights}\\)`),
     );
@@ -35,6 +36,87 @@ describe('withJobLock', () => {
     await expect(withJobLock(server.url, 'resolve', body)).resolves.toBe(false);
     expect(body).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('another run holds the job lock'));
+    await vi.waitFor(() => expect(server!.open).toBe(0));
+  });
+
+  it('fails a connect that never succeeds without reporting the lock lost', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    server = await startFakeServer(() => 'ok');
+    const url = server.url;
+    await server.close();
+    server = undefined;
+    const onLost = vi.fn();
+    const body = vi.fn(async () => {});
+
+    await expect(
+      withJobLock(url, 'thumbs', body, { onLost, retryDelaysMs: [10] }),
+    ).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    expect(body).not.toHaveBeenCalled();
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('retries a lock connection that drops before the lock is taken', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    server = await startFakeServer(
+      () => locked(true),
+      (conn) => (conn === 0 ? 'silent' : 'ok'),
+    );
+    const body = vi.fn(async () => {});
+
+    await expect(
+      withJobLock(server.url, 'thumbs', body, {
+        connectionTimeoutMillis: 100,
+        retryDelaysMs: [10],
+      }),
+    ).resolves.toBe(true);
+    expect(server.connections).toBe(2);
+  });
+
+  it('closes the connection and skips the job when the lock query fails', async () => {
+    server = await startFakeServer(() => 'error');
+    const onLost = vi.fn();
+    const body = vi.fn(async () => {});
+
+    await expect(withJobLock(server.url, 'weights', body, { onLost })).rejects.toThrow(
+      'syntax error',
+    );
+    expect(body).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(server!.open).toBe(0));
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('keeps the lock across healthy heartbeats', async () => {
+    server = await startFakeServer((_conn, sql) =>
+      sql.includes('pg_try_advisory_lock') ? locked(true) : 'ok',
+    );
+    const onLost = vi.fn();
+
+    await withJobLock(
+      server.url,
+      'resolve',
+      () => vi.waitFor(() => expect(server!.queries.length).toBeGreaterThanOrEqual(4)),
+      { onLost, heartbeatMillis: 10 },
+    );
+    expect(server.queries.slice(1).every((q) => q.sql === 'SELECT 1')).toBe(true);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('finishes promptly when the job ends during an unanswered heartbeat', async () => {
+    server = await startFakeServer((_conn, sql) =>
+      sql.includes('pg_try_advisory_lock') ? locked(true) : 'hang',
+    );
+    const onLost = vi.fn();
+
+    const started = Date.now();
+    await withJobLock(
+      server.url,
+      'resolve',
+      () => vi.waitFor(() => expect(server!.queries).toHaveLength(2)),
+      { onLost, heartbeatMillis: 10, heartbeatTimeoutMillis: 60_000 },
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(onLost).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(server!.open).toBe(0));
   });
 
   it('releases the lock when the job fails', async () => {
@@ -61,6 +143,37 @@ describe('withJobLock', () => {
       },
       { onLost },
     );
+    expect(onLost).toHaveBeenCalledOnce();
+  });
+
+  it('exits with the lost-lock code by default', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    server = await startFakeServer(() => locked(true));
+
+    await withJobLock(server.url, 'refresh', async () => {
+      server!.resetAll();
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(EXIT_LOCK_LOST));
+    });
+    expect(exit).toHaveBeenCalledOnce();
+  });
+
+  it('reports a lost lock once and still surfaces the job failing after it', async () => {
+    server = await startFakeServer(() => locked(true));
+    const onLost = vi.fn();
+
+    await expect(
+      withJobLock(
+        server.url,
+        'refresh',
+        async () => {
+          server!.resetAll();
+          await vi.waitFor(() => expect(onLost).toHaveBeenCalled());
+          throw new Error('boom');
+        },
+        { onLost },
+      ),
+    ).rejects.toThrow('boom');
     expect(onLost).toHaveBeenCalledOnce();
   });
 

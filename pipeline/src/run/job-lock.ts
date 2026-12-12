@@ -1,5 +1,6 @@
 import { Client, type QueryConfig } from 'pg';
-import { directUrl } from './db.js';
+import { DEFAULT_RETRY_DELAYS_MS, directUrl } from './db.js';
+import { withPgRetry } from './pg-retry.js';
 
 /** First half of every job lock key, so these locks never collide with another app's. */
 const LOCK_NAMESPACE = 0x52_4e_44; // "RND"
@@ -20,6 +21,8 @@ export const EXIT_LOCK_LOST = 75;
 export interface JobLockOptions {
   /** Give up on opening the lock connection after this many ms (default 30s). */
   connectionTimeoutMillis?: number;
+  /** Waits before each retry of a lock connection that failed to open. */
+  retryDelaysMs?: readonly number[];
   /** Check the lock connection is alive this often (default 60s). */
   heartbeatMillis?: number;
   /** Fail a heartbeat that gets no reply within this many ms (default 15s). */
@@ -33,6 +36,37 @@ function exitOnLost(job: JobName) {
     console.error(`${job}: lost the job lock (${error.message}); stopping`);
     process.exit(EXIT_LOCK_LOST);
   };
+}
+
+/** Open the lock connection, retrying a transient failure such as a Neon cold start. */
+function connectLockClient(connectionString: string, options: JobLockOptions): Promise<Client> {
+  return withPgRetry(
+    async () => {
+      const client = new Client({
+        connectionString: directUrl(connectionString),
+        enableChannelBinding: true,
+        connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 30_000,
+      });
+      // Until the lock is held, a failure surfaces as a rejected connect or query instead.
+      client.on('error', () => {});
+      try {
+        await client.connect();
+        return client;
+      } catch (error) {
+        await client.end().catch(() => {});
+        throw error;
+      }
+    },
+    {
+      delaysMs: options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS,
+      onRetry: (error, attempt, delayMs) =>
+        console.warn(
+          `lock: connect failed (${error instanceof Error ? error.message : String(error)}); retry ${attempt} in ${delayMs}ms`,
+        ),
+    },
+  );
 }
 
 /**
@@ -50,13 +84,7 @@ export async function withJobLock(
   body: () => Promise<void>,
   options: JobLockOptions = {},
 ): Promise<boolean> {
-  const client = new Client({
-    connectionString: directUrl(connectionString),
-    enableChannelBinding: true,
-    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 30_000,
-  });
+  const client = await connectLockClient(connectionString, options);
   const onLost = options.onLost ?? exitOnLost(job);
   let done = false;
   let lost = false;
@@ -65,10 +93,7 @@ export async function withJobLock(
     lost = true;
     onLost(error);
   };
-  client.on('error', lose);
-  client.on('end', () => lose(new Error('lock connection closed')));
 
-  await client.connect();
   let heartbeat: NodeJS.Timeout | undefined;
   try {
     const { rows } = await client.query<{ locked: boolean }>(
@@ -78,6 +103,8 @@ export async function withJobLock(
       console.warn(`${job}: another run holds the job lock; skipping`);
       return false;
     }
+    client.on('error', lose);
+    client.on('end', () => lose(new Error('lock connection closed')));
 
     // pg reads a per-query query_timeout that @types/pg does not declare.
     const ping: QueryConfig & { query_timeout: number } = {

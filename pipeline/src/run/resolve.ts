@@ -37,8 +37,8 @@ async function heartbeat(): Promise<void> {
 }
 
 await withJobLock(databaseUrl, 'resolve', async () => {
-  // The resolver spends each checkpoint's long Deezer phase doing no DB work, so
-  // the pool drops idle connections quickly and reopens one on the next write.
+  // Each checkpoint's long Deezer phase does no DB work, so the pool drops idle
+  // connections quickly and reopens one on the next write.
   const client = createLoadClient(databaseUrl, { idleTimeoutMillis: 1_000 });
   try {
     await applySchema(client);

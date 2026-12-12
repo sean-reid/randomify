@@ -30,7 +30,7 @@ export interface LoadClientOptions {
   retryDelaysMs?: readonly number[];
 }
 
-const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+export const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
 
 /**
  * The direct endpoint for a Neon connection string. Jobs bypass the pooler:

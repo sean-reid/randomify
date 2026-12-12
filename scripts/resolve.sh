@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Resolve a batch of unresolved backlog recordings to streaming links and upsert
 # them into the corpus. A few large, checkpointed runs per day for prod (drains
-# the backlog near Deezer's polite rate, cheap on Neon since the compute suspends
-# between checkpoints); for dev/staging a single small run covers the tiny backlog.
+# the backlog near Deezer's polite rate; the job lock keeps the Neon compute awake
+# for the whole run); for dev/staging a single small run covers the tiny backlog.
 set -euo pipefail
 ENV="${1:?usage: resolve.sh <dev|staging|production>}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
