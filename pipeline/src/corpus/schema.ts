@@ -131,6 +131,9 @@ export const WEIGHT_TABLES = [
   'facet_catalog',
 ] as const;
 
+/** Tables the jobs read and write that the weights job does not rebuild. */
+export const BASE_TABLES = ['artist', 'release_group', 'recording', 'platform_link'] as const;
+
 /** Serving tables, in an order safe to TRUNCATE together. */
 export const CORPUS_TABLES = [
   'artist',

@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
+import { migrate } from './migrate-schema.js';
 import { markResolved, populateBacklog, selectUnresolved } from './backlog.js';
 import type { SqlClient } from '../corpus/export.js';
 import type { NormalizedRecording } from '../ingest/ingest.js';
@@ -33,6 +34,7 @@ function rec(
 describe('recording backlog', () => {
   it('populates, selects unresolved by priority, and marks resolved', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await populateBacklog(client(db), [rec('a', 'art1'), rec('b', 'art2'), rec('c', 'art1')]);
 
     const first = await selectUnresolved(client(db), 2);
@@ -48,6 +50,7 @@ describe('recording backlog', () => {
 
   it('preserves resolved_at and genres when re-populating', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await populateBacklog(client(db), [rec('a', 'art1', { genres: ['jazz', 'bossa nova'] })]);
     const [one] = await selectUnresolved(client(db), 10);
     expect(one!.genres.sort()).toEqual(['bossa nova', 'jazz']);

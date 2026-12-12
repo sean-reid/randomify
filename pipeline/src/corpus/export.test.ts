@@ -75,6 +75,7 @@ function sampleData(): CorpusData {
 describe('exportCorpus against PGlite', () => {
   it('creates the schema and loads every table', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
 
     const count = async (table: string): Promise<number> => {
@@ -119,6 +120,7 @@ describe('exportCorpus against PGlite', () => {
 
   it('keeps facet_value cum_weight monotonic in the database', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
     const res = await db.query<{ cum_weight: number }>(
       `SELECT cum_weight FROM facet_value WHERE facet_type = 'genre' ORDER BY cum_weight`,
@@ -129,6 +131,7 @@ describe('exportCorpus against PGlite', () => {
 
   it('atomically replaces the corpus on a re-run', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
     await exportCorpus(db, sampleData());
     const res = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM recording`);

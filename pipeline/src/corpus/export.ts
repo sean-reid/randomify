@@ -173,7 +173,6 @@ function insertRows(
  * the commit; this is for full loads, not the daily weight rebuild.
  */
 export async function exportCorpus(client: SqlClient, data: CorpusData): Promise<void> {
-  await applySchema(client);
   await withTransaction(client, async (tx) => {
     await tx.query(`TRUNCATE ${CORPUS_TABLES.join(', ')}`);
 

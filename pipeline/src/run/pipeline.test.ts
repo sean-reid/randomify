@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { migrate } from './migrate-schema.js';
 import { runPipeline } from './pipeline.js';
 import { InMemoryResolutionCache } from './resolve-batch.js';
 import type { PlatformResolver } from '../resolvers/types.js';
@@ -32,6 +33,7 @@ function pgliteClient(db: PGlite): SqlClient {
 describe('runPipeline', () => {
   it('ingests, resolves, and exports a streamable corpus end to end', async () => {
     const db = new PGlite();
+    await migrate(pgliteClient(db));
     const summary = await runPipeline({
       ingestDir: SAMPLE_DIR,
       client: pgliteClient(db),
@@ -73,9 +75,13 @@ describe('runPipeline', () => {
     };
     const opts = { ingestDir: SAMPLE_DIR, resolvers: [counting], cache };
 
-    await runPipeline({ ...opts, client: pgliteClient(new PGlite()) });
+    const first = pgliteClient(new PGlite());
+    await migrate(first);
+    await runPipeline({ ...opts, client: first });
     const afterFirst = calls;
-    await runPipeline({ ...opts, client: pgliteClient(new PGlite()) });
+    const second = pgliteClient(new PGlite());
+    await migrate(second);
+    await runPipeline({ ...opts, client: second });
     // The second run serves the three ISRC recordings from cache, so the
     // strategy only runs again for the one ISRC-less recording.
     expect(calls - afterFirst).toBeLessThan(afterFirst);

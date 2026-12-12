@@ -38,6 +38,12 @@ const CACHE_MIGRATIONS = [
 
 const PRELOAD_CHUNK = 5000;
 
+/** Create the cache table if it does not exist, then apply column migrations. */
+export async function applyCacheSchema(client: SqlClient): Promise<void> {
+  await client.query(CACHE_SCHEMA);
+  for (const migration of CACHE_MIGRATIONS) await client.query(migration);
+}
+
 export class PostgresResolutionCache implements ResolutionCache {
   private readonly loaded = new Map<string, Resolution>();
   private readonly pending = new Map<
@@ -49,12 +55,6 @@ export class PostgresResolutionCache implements ResolutionCache {
 
   private key(isrc: string, platform: PlatformId): string {
     return `${isrc} ${platform}`;
-  }
-
-  /** Create the cache table if it does not exist. Call once before use. */
-  async init(): Promise<void> {
-    await this.client.query(CACHE_SCHEMA);
-    for (const migration of CACHE_MIGRATIONS) await this.client.query(migration);
   }
 
   /** Load cached resolutions for the given ISRCs into memory, in chunks. */

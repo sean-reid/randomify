@@ -1,5 +1,3 @@
-import { applySchema } from '../corpus/export.js';
-import { applyBacklogSchema } from './backlog.js';
 import { createLoadClient } from './db.js';
 import { withJobLock } from './job-lock.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
@@ -41,10 +39,7 @@ await withJobLock(databaseUrl, 'resolve', async () => {
   // connections quickly and reopens one on the next write.
   const client = createLoadClient(databaseUrl, { idleTimeoutMillis: 1_000 });
   try {
-    await applySchema(client);
-    await applyBacklogSchema(client);
     const cache = new PostgresResolutionCache(client);
-    await cache.init();
 
     const summary = await resolveBacklog(client, {
       limit,

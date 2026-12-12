@@ -1,5 +1,4 @@
-import { MAX_THUMB_BYTES, ensureCoverThumbIndex, fillCoverThumbs } from '../corpus/cover-thumbs.js';
-import { applySchema } from '../corpus/export.js';
+import { MAX_THUMB_BYTES, fillCoverThumbs } from '../corpus/cover-thumbs.js';
 import { rateLimitedFetch, createBinaryFetch } from '../resolvers/http.js';
 import { createLoadClient } from './db.js';
 import { withJobLock } from './job-lock.js';
@@ -40,8 +39,6 @@ async function heartbeat(): Promise<void> {
 await withJobLock(databaseUrl, 'thumbs', async () => {
   const client = createLoadClient(databaseUrl);
   try {
-    await applySchema(client);
-    await ensureCoverThumbIndex(client);
     const summary = await fillCoverThumbs(client, {
       fetch: rateLimitedFetch(createBinaryFetch(MAX_THUMB_BYTES), { minIntervalMs }),
       maxMs: maxMinutes * 60_000,

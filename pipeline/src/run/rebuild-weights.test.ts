@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
+import { migrate } from './migrate-schema.js';
 import { rebuildWeights } from './rebuild-weights.js';
 import { upsertCorpus } from '../corpus/upsert.js';
 import type { CorpusData, SqlClient } from '../corpus/export.js';
@@ -64,6 +65,7 @@ const corpus: Pick<CorpusData, 'artists' | 'releaseGroups' | 'recordings' | 'lin
 describe('rebuildWeights', () => {
   it('recomputes the weight index from the serving corpus', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
 
     const summary = await rebuildWeights(client(db));
@@ -95,6 +97,7 @@ describe('rebuildWeights', () => {
 
   it('leaves the canonical index names in public and no scratch schema behind', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
     await rebuildWeights(client(db));
 
@@ -121,6 +124,7 @@ describe('rebuildWeights', () => {
 
   it('keeps the previous index readable while the new one is being built', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
     await rebuildWeights(client(db));
 
@@ -141,6 +145,7 @@ describe('rebuildWeights', () => {
 
   it('indexes one snapshot when a recording lands mid-build', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
     let injected = false;
     const racing: SqlClient = {
@@ -171,6 +176,7 @@ describe('rebuildWeights', () => {
 
   it('works on a corpus that has never had a weight index', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
     await db.exec(
       'DROP TABLE facet_value, facet_artist, artist_release_group, release_group_recording, sample_recording, facet_catalog',
@@ -184,6 +190,7 @@ describe('rebuildWeights', () => {
 
   it('is idempotent (re-run replaces, no duplication)', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), corpus);
     await rebuildWeights(client(db));
     await rebuildWeights(client(db));

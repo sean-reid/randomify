@@ -1,4 +1,5 @@
 import type { NormalizedRecording } from '../ingest/ingest.js';
+import { assertMigrated } from '../corpus/assert-migrated.js';
 import { bulkUpsert, toPgArray } from '../corpus/bulk.js';
 import type { SqlClient } from '../corpus/export.js';
 import { prioritize } from './prioritize.js';
@@ -49,7 +50,7 @@ export async function populateBacklog(
   client: SqlClient,
   recordings: readonly NormalizedRecording[],
 ): Promise<void> {
-  await applyBacklogSchema(client);
+  await assertMigrated(client, ['recording_backlog']);
   const ordered = prioritize(recordings);
 
   // Priority is the global position in the prioritized list, baked into each

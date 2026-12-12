@@ -4,6 +4,7 @@ import {
   rateLimitedFetch,
   type BinaryFetchLike,
 } from '../resolvers/http.js';
+import { assertMigrated } from './assert-migrated.js';
 import type { SqlClient } from './export.js';
 
 export const MAX_THUMB_BYTES = 4096;
@@ -78,6 +79,7 @@ export async function fillCoverThumbs(
   client: SqlClient,
   options: FillCoverThumbsOptions = {},
 ): Promise<FillCoverThumbsSummary> {
+  await assertMigrated(client, ['recording']);
   const fetcher =
     options.fetch ?? rateLimitedFetch(createBinaryFetch(MAX_THUMB_BYTES), { minIntervalMs: 100 });
   const batchSize = options.batchSize ?? 500;

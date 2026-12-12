@@ -1,4 +1,6 @@
 import type { PlatformId } from '@randomify/shared';
+import { assertMigrated } from '../corpus/assert-migrated.js';
+import { BASE_TABLES } from '../corpus/schema.js';
 import type { SqlClient } from '../corpus/export.js';
 import { upsertCorpus } from '../corpus/upsert.js';
 import { evaluateHealth, type HealthVerdict, type RunMetrics } from '../resolvers/health.js';
@@ -66,6 +68,7 @@ export async function resolveBacklog(
 ): Promise<ResolveBacklogSummary> {
   const resolvers = options.resolvers ?? RESOLVERS;
   const checkpointSize = Math.max(1, options.checkpointSize ?? DEFAULT_CHECKPOINT);
+  await assertMigrated(client, [...BASE_TABLES, 'recording_backlog', 'resolution_cache']);
   const chunk = await selectUnresolved(client, options.limit);
   if (chunk.length === 0) {
     return { processed: 0, streamable: 0, metrics: {}, health: {} };
