@@ -18,3 +18,14 @@ variable "image_digest" {
     error_message = "image_digest must look like sha256:<64 lowercase hex characters>."
   }
 }
+
+variable "enabled_jobs" {
+  description = "Keys of the jobs map whose schedules are enabled. Every other schedule is created disabled."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for key in var.enabled_jobs : contains(keys(local.jobs), key)])
+    error_message = "enabled_jobs holds a key that is not in the jobs map."
+  }
+}
