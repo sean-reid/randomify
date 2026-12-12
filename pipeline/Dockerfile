@@ -11,12 +11,14 @@ COPY packages/shared packages/shared
 COPY pipeline pipeline
 RUN pnpm --filter @randomify/shared --filter @randomify/pipeline build
 RUN pnpm --filter @randomify/pipeline --prod --config.inject-workspace-packages=true deploy /out
+RUN mkdir /scratch
 
 FROM --platform=linux/arm64 gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
 WORKDIR /app
 COPY --from=build --chown=65532:65532 /out/package.json ./package.json
 COPY --from=build --chown=65532:65532 /out/node_modules ./node_modules
 COPY --from=build --chown=65532:65532 /out/dist ./dist
+COPY --from=build --chown=65532:65532 /scratch /scratch
 ENV NODE_ENV=production
 USER 65532:65532
 CMD ["dist/run/job.js"]
