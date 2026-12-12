@@ -1,4 +1,4 @@
-import { Client, type QueryConfig } from 'pg';
+import { Client } from 'pg';
 import { DEFAULT_RETRY_DELAYS_MS, directUrl } from './db.js';
 import { withPgRetry } from './pg-retry.js';
 
@@ -25,7 +25,7 @@ export interface JobLockOptions {
   retryDelaysMs?: readonly number[];
   /** Check the lock connection is alive this often (default 60s). */
   heartbeatMillis?: number;
-  /** Fail a heartbeat that gets no reply within this many ms (default 15s). */
+  /** Treat the lock as lost once a heartbeat has gone this many ms without a reply (default 15s). */
   heartbeatTimeoutMillis?: number;
   /** Called once if the lock connection dies mid-run. Defaults to exiting the process. */
   onLost?: (error: Error) => void;
@@ -106,16 +106,29 @@ export async function withJobLock(
     client.on('error', lose);
     client.on('end', () => lose(new Error('lock connection closed')));
 
-    // pg reads a per-query query_timeout that @types/pg does not declare.
-    const ping: QueryConfig & { query_timeout: number } = {
-      text: 'SELECT 1',
-      query_timeout: options.heartbeatTimeoutMillis ?? 15_000,
+    const timeoutMs = options.heartbeatTimeoutMillis ?? 15_000;
+    const fail = (error: Error) => {
+      lose(error);
+      client.end().catch(() => {});
     };
+    let pingSentAt: number | undefined;
+    let overdue = false;
     heartbeat = setInterval(() => {
-      client.query(ping).catch((error: Error) => {
-        lose(error);
-        client.end().catch(() => {});
-      });
+      if (pingSentAt === undefined) {
+        pingSentAt = Date.now();
+        client.query('SELECT 1').then(() => {
+          pingSentAt = undefined;
+          overdue = false;
+        }, fail);
+        return;
+      }
+      if (Date.now() - pingSentAt < timeoutMs) return;
+      // A tick right after a long synchronous step runs before pending I/O, so give a waiting reply one more tick.
+      if (!overdue) {
+        overdue = true;
+        return;
+      }
+      fail(new Error('lock connection stopped answering'));
     }, options.heartbeatMillis ?? 60_000);
     heartbeat.unref();
 

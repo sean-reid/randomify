@@ -177,6 +177,28 @@ describe('withJobLock', () => {
     expect(onLost).toHaveBeenCalledOnce();
   });
 
+  it('keeps the lock when the job blocks the event loop past the heartbeat timeout', async () => {
+    server = await startFakeServer((_conn, sql) =>
+      sql.includes('pg_try_advisory_lock') ? locked(true) : { delayMs: 30 },
+    );
+    const onLost = vi.fn();
+
+    await withJobLock(
+      server.url,
+      'refresh',
+      async () => {
+        await vi.waitFor(() => expect(server!.queries).toHaveLength(2), { interval: 1 });
+        const until = Date.now() + 300;
+        while (Date.now() < until) {
+          // A CPU-bound step that holds the event loop, like the refresh extract.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      },
+      { onLost, heartbeatMillis: 20, heartbeatTimeoutMillis: 100 },
+    );
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
   it('reports a lock connection that stops answering mid-run', async () => {
     server = await startFakeServer((_conn, sql) =>
       sql.includes('pg_try_advisory_lock') ? locked(true) : 'hang',

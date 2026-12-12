@@ -9,7 +9,7 @@ export interface Row {
 }
 
 /** How the fake answers a statement. */
-export type Reply = 'ok' | 'drop' | 'reset' | 'hang' | 'error' | Row;
+export type Reply = 'ok' | 'drop' | 'reset' | 'hang' | 'error' | Row | { delayMs: number };
 
 /** Type OID of a Postgres boolean. */
 export const BOOL_OID = 16;
@@ -63,8 +63,8 @@ function singleRow({ column, value, oid = 25 }: Row): Buffer[] {
 /**
  * A Postgres wire-protocol server just complete enough for node-postgres to
  * connect and run simple-protocol statements, answering each one as `reply`
- * says: succeed, answer with a one-row value, close the socket, reset it, never
- * answer, or return a syntax error.
+ * says: succeed, succeed after a delay, answer with a one-row value, close the
+ * socket, reset it, never answer, or return a syntax error.
  */
 export async function startFakeServer(
   reply: (conn: number, sql: string) => Reply,
@@ -130,6 +130,13 @@ export async function startFakeServer(
           return;
         }
         if (action === 'hang') continue;
+        if (typeof action === 'object' && 'delayMs' in action) {
+          setTimeout(
+            () => socket.write(Buffer.concat([commandComplete, readyForQuery])),
+            action.delayMs,
+          );
+          continue;
+        }
         if (typeof action === 'object') {
           socket.write(Buffer.concat([...singleRow(action), readyForQuery]));
           continue;
