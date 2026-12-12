@@ -33,5 +33,7 @@ updates:
     directory: /pipeline
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: build(deps)
