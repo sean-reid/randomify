@@ -4,6 +4,8 @@ export interface JsonResponse {
   ok: boolean;
   status: number;
   json(): Promise<unknown>;
+  /** Release the connection without reading the body. */
+  discard?(): Promise<void>;
 }
 export type FetchLike = (url: string) => Promise<JsonResponse>;
 
@@ -84,6 +86,9 @@ export const politeFetch: FetchLike = async (url) => {
     status: res.status,
     json: async () =>
       JSON.parse(new TextDecoder().decode(await readCapped(res, MAX_JSON_BYTES, controller))),
+    discard: async () => {
+      await res.body?.cancel().catch(() => undefined);
+    },
   } satisfies JsonResponse;
 };
 
