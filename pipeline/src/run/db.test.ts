@@ -1,7 +1,7 @@
 import { Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
-import { createLoadClient, type LoadClient } from './db.js';
+import { createLoadClient, directUrl, type LoadClient } from './db.js';
 
 const fast = {
   connectionTimeoutMillis: 500,
@@ -187,5 +187,18 @@ describe('createLoadClient', () => {
       { conn: 0, sql: 'SELECT 2' },
       { conn: 0, sql: 'COMMIT' },
     ]);
+  });
+});
+
+describe('directUrl', () => {
+  it('points a Neon pooler string at the direct endpoint', () => {
+    expect(
+      directUrl('postgresql://u:p@ep-x-123-pooler.us-west-2.aws.neon.tech/db?sslmode=require'),
+    ).toBe('postgresql://u:p@ep-x-123.us-west-2.aws.neon.tech/db?sslmode=require');
+  });
+
+  it('leaves a direct string alone', () => {
+    const url = 'postgresql://u:p@ep-x-123.us-west-2.aws.neon.tech/db';
+    expect(directUrl(url)).toBe(url);
   });
 });

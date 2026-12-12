@@ -2,6 +2,7 @@ import { ensureCoverThumbIndex, fillCoverThumbs } from '../corpus/cover-thumbs.j
 import { applySchema } from '../corpus/export.js';
 import { rateLimitedFetch, politeBinaryFetch } from '../resolvers/http.js';
 import { createLoadClient } from './db.js';
+import { withJobLock } from './job-lock.js';
 import { intEnv, optionalIntEnv } from './env.js';
 
 /**
@@ -36,19 +37,21 @@ async function heartbeat(): Promise<void> {
   }
 }
 
-const client = createLoadClient(databaseUrl);
-try {
-  await applySchema(client);
-  await ensureCoverThumbIndex(client);
-  const summary = await fillCoverThumbs(client, {
-    fetch: rateLimitedFetch(politeBinaryFetch, { minIntervalMs }),
-    maxMs: maxMinutes * 60_000,
-    onBatch: heartbeat,
-    ...(limit != null ? { limit } : {}),
-    ...(batchSize != null ? { batchSize } : {}),
-  });
-  console.log(JSON.stringify(summary, null, 2));
-  if (summary.aborted) process.exitCode = 2;
-} finally {
-  await client.close();
-}
+await withJobLock(databaseUrl, 'thumbs', async () => {
+  const client = createLoadClient(databaseUrl);
+  try {
+    await applySchema(client);
+    await ensureCoverThumbIndex(client);
+    const summary = await fillCoverThumbs(client, {
+      fetch: rateLimitedFetch(politeBinaryFetch, { minIntervalMs }),
+      maxMs: maxMinutes * 60_000,
+      onBatch: heartbeat,
+      ...(limit != null ? { limit } : {}),
+      ...(batchSize != null ? { batchSize } : {}),
+    });
+    console.log(JSON.stringify(summary, null, 2));
+    if (summary.aborted) process.exitCode = 2;
+  } finally {
+    await client.close();
+  }
+});

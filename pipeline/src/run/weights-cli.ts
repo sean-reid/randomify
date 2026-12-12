@@ -1,4 +1,5 @@
 import { createLoadClient } from './db.js';
+import { withJobLock } from './job-lock.js';
 import { rebuildWeights } from './rebuild-weights.js';
 
 /**
@@ -13,10 +14,12 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
-const client = createLoadClient(databaseUrl);
-try {
-  const summary = await rebuildWeights(client);
-  console.log(JSON.stringify(summary, null, 2));
-} finally {
-  await client.close();
-}
+await withJobLock(databaseUrl, 'weights', async () => {
+  const client = createLoadClient(databaseUrl);
+  try {
+    const summary = await rebuildWeights(client);
+    console.log(JSON.stringify(summary, null, 2));
+  } finally {
+    await client.close();
+  }
+});

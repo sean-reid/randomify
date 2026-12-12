@@ -33,6 +33,15 @@ export interface LoadClientOptions {
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
 
 /**
+ * The direct endpoint for a Neon connection string. Jobs bypass the pooler:
+ * it runs in transaction mode, which cannot hold a session advisory lock and
+ * gains nothing for a handful of connections.
+ */
+export function directUrl(connectionString: string): string {
+  return connectionString.replace('-pooler.', '.');
+}
+
+/**
  * Open a pooled Postgres client for a load job. A pool (rather than a single
  * long-lived Client) keeps a multi-hour load resilient: a connection dropped by
  * Neon is replaced on the next query instead of killing the run.
@@ -52,7 +61,8 @@ export function createLoadClient(
   options: LoadClientOptions = {},
 ): LoadClient {
   const pool = new Pool({
-    connectionString,
+    connectionString: directUrl(connectionString),
+    enableChannelBinding: true,
     max: options.max ?? 4,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
     query_timeout: options.queryTimeoutMillis ?? 20 * 60_000,
