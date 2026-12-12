@@ -45,6 +45,7 @@ export async function runThumbs(
         const summary = await fillCoverThumbs(client, {
           fetch: rateLimitedFetch(createBinaryFetch(MAX_THUMB_BYTES), {
             minIntervalMs: config.minIntervalMs,
+            ...(runtime.signal ? { signal: runtime.signal } : {}),
           }),
           ...(config.maxMs != null ? { maxMs: config.maxMs } : {}),
           ...(runtime.heartbeat ? { onBatch: runtime.heartbeat } : {}),

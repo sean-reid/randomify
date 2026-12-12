@@ -148,6 +148,7 @@ export async function fillCoverThumbs(
         summary.fetches += 1;
         const outcome = await fetchThumb(fetcher, thumbUrl);
         if (outcome.kind === 'thumb') return record(ids, outcome.value);
+        if (options.signal?.aborted) return;
         deferredUrls += 1;
         summary.deferred += ids.length;
       }),
