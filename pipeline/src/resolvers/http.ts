@@ -24,29 +24,91 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** A FetchLike over global fetch that sends a User-Agent. */
-export const politeFetch: FetchLike = async (url) => {
-  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT } });
-  return { ok: res.ok, status: res.status, json: () => res.json() } satisfies JsonResponse;
-};
+/** Largest JSON body politeFetch reads. Deezer track and search (limit=5) responses run 1 to 6 KB. */
+export const MAX_JSON_BYTES = 256 * 1024;
+/** Largest binary body politeBinaryFetch reads unless a caller asks for less. */
+export const MAX_BINARY_BYTES = 1024 * 1024;
 
-/** A BinaryFetchLike over global fetch that sends a User-Agent and times out
- * after 10 seconds. */
-export const politeBinaryFetch: BinaryFetchLike = async (url) => {
+export class BodyTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`response body exceeds ${maxBytes} bytes`);
+    this.name = 'BodyTooLargeError';
+  }
+}
+
+/** Read a body incrementally, aborting the request once it passes maxBytes. */
+async function readCapped(
+  res: Response,
+  maxBytes: number,
+  controller: AbortController,
+): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    controller.abort();
+    throw new BodyTooLargeError(maxBytes);
+  }
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      controller.abort();
+      await reader.cancel().catch(() => undefined);
+      throw new BodyTooLargeError(maxBytes);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/** A FetchLike over global fetch that sends a User-Agent, times out after 10
+ * seconds, and refuses JSON bodies over MAX_JSON_BYTES. */
+export const politeFetch: FetchLike = async (url) => {
+  const controller = new AbortController();
   const res = await fetch(url, {
     headers: { 'user-agent': USER_AGENT },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
   });
   return {
     ok: res.ok,
     status: res.status,
-    contentType: res.headers.get('content-type'),
-    bytes: async () => new Uint8Array(await res.arrayBuffer()),
-    discard: async () => {
-      await res.body?.cancel();
-    },
-  } satisfies BinaryResponse;
+    json: async () =>
+      JSON.parse(new TextDecoder().decode(await readCapped(res, MAX_JSON_BYTES, controller))),
+  } satisfies JsonResponse;
 };
+
+/** A BinaryFetchLike over global fetch that sends a User-Agent, times out after
+ * 10 seconds, and refuses bodies over maxBytes. */
+export function createBinaryFetch(maxBytes: number): BinaryFetchLike {
+  return async (url) => {
+    const controller = new AbortController();
+    const res = await fetch(url, {
+      headers: { 'user-agent': USER_AGENT },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      contentType: res.headers.get('content-type'),
+      bytes: () => readCapped(res, maxBytes, controller),
+      discard: async () => {
+        await res.body?.cancel().catch(() => undefined);
+      },
+    } satisfies BinaryResponse;
+  };
+}
+
+export const politeBinaryFetch: BinaryFetchLike = createBinaryFetch(MAX_BINARY_BYTES);
 
 export interface RateLimitOptions {
   /** Minimum gap between request starts (caps requests/sec). */
