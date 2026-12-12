@@ -10,6 +10,7 @@ load_env "$ENV"
 
 job() {
   pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
+  migrate_schema
   MAX_MINUTES="${THUMBS_MAX_MINUTES:-}" \
     MIN_INTERVAL_MS="${THUMBS_MIN_INTERVAL_MS:-}" \
     HEALTHCHECK_URL="${HEALTHCHECK_URL:-}" \

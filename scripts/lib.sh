@@ -82,6 +82,12 @@ notify() {
   osascript -e "display notification \"$message\" with title \"$title\"" >/dev/null 2>&1 || true
 }
 
+# migrate_schema - apply the corpus schema before a job; the jobs themselves
+# never run DDL. Call after the pipeline build, with DATABASE_URL loaded.
+migrate_schema() {
+  DATABASE_URL="$DATABASE_URL" pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline migrate
+}
+
 # Lock dir for the running job; released (with any job_cleanup) on exit.
 _LOCKDIR=""
 

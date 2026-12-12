@@ -55,6 +55,7 @@ job() {
   extract_tables "$SCRATCH/mbdump-derived.tar.bz2" "${DERIVED_TABLES[@]}"
   rm -f "$SCRATCH/mbdump-derived.tar.bz2"
 
+  migrate_schema
   # Extracting the full MusicBrainz candidate set builds a large in-memory array
   # (prioritize needs the whole set at once), which overran Node's ~4GB default
   # heap and aborted (SIGABRT / OOM) as the dump grew. This box has 36GB, so give
