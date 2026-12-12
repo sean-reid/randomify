@@ -715,6 +715,65 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await expect(as(url, (c) => rebuildWeights(c))).rejects.toThrow(/belong to job_weights/);
   });
 
+  it('is not wedged by default privileges a job role sets for itself', async () => {
+    await as(roleUrl('job_weights'), async (c) => {
+      await c.query('ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO job_refresh');
+      await c.query('ALTER DEFAULT PRIVILEGES IN SCHEMA weights GRANT ALL ON TABLES TO job_thumbs');
+    });
+    await as(roleUrl('job_refresh'), (c) =>
+      c.query('ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO job_resolve'),
+    );
+    try {
+      await migrateAsOwner();
+      await migrateAsOwner();
+      await expectRefused('job_refresh', 'SELECT 1 FROM recording');
+    } finally {
+      await as(roleUrl('job_weights'), async (c) => {
+        await c.query('ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM job_refresh');
+        await c.query(
+          'ALTER DEFAULT PRIVILEGES IN SCHEMA weights REVOKE ALL ON TABLES FROM job_thumbs',
+        );
+      });
+      await as(roleUrl('job_refresh'), (c) =>
+        c.query('ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM job_resolve'),
+      );
+    }
+  });
+
+  it('refuses an API_ROLE that is the owner, a job role, or a role the owner inherits', async () => {
+    await adminQuery(`CREATE ROLE rnd_inherited`);
+    await adminQuery(`GRANT rnd_inherited TO ${OWNER} WITH INHERIT TRUE`);
+    try {
+      for (const [role, pattern] of [
+        [OWNER, /is the migrating role/],
+        ['job_refresh', /is a job role/],
+        ['rnd_inherited', /the migrating role has the privileges of/],
+      ] as const) {
+        await expect(
+          as(ownerUrl(), (c) => migrate(c, c, { apiRole: role })),
+          role,
+        ).rejects.toThrow(pattern);
+      }
+    } finally {
+      await adminQuery(`REVOKE rnd_inherited FROM ${OWNER}`);
+      await adminQuery(`DROP ROLE rnd_inherited`);
+    }
+    const config = await adminQuery(
+      `SELECT rolconfig FROM pg_roles WHERE rolname IN ('${OWNER}', 'job_refresh')`,
+    );
+    expect(JSON.stringify(config)).not.toContain('search_path');
+  });
+
+  it('fails the handoff when the owner still holds job_weights after the revoke', async () => {
+    await adminQuery(`GRANT job_weights TO ${OWNER} WITH INHERIT TRUE, SET TRUE`);
+    try {
+      await expect(migrateAsOwner()).rejects.toThrow(/still has the privileges of job_weights/);
+    } finally {
+      await adminQuery(`REVOKE job_weights FROM ${OWNER}`);
+    }
+    await migrateAsOwner();
+  });
+
   it('logs in over SCRAM with the plaintext behind a locally computed verifier', async () => {
     const password = 'p4ss-w0rd_for-the-test';
     await adminQuery(`ALTER ROLE job_thumbs PASSWORD '${scramVerifier(password)}'`);

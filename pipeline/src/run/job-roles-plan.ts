@@ -91,7 +91,11 @@ const OBJECT_TYPES: Record<string, string> = {
   n: 'SCHEMAS',
 };
 
-/** Default privileges that would hand a job role every future object of some kind. */
+/**
+ * Default privileges that would hand a job role every future object of some kind.
+ * Ones a job role sets for its own objects stay: revoking them would need the
+ * owner to act as that role, and they only reach objects it owns.
+ */
 async function planDefaultPrivilegeCleanup(client: SqlClient): Promise<string[]> {
   const { rows } = await client.query(
     `SELECT quote_ident(pg_get_userbyid(d.defaclrole)) AS creator, d.defaclobjtype AS kind,
@@ -100,6 +104,7 @@ async function planDefaultPrivilegeCleanup(client: SqlClient): Promise<string[]>
      FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
           LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
      WHERE pg_get_userbyid(a.grantee) = ANY($1) AND a.grantee <> d.defaclrole
+       AND NOT pg_get_userbyid(d.defaclrole) = ANY($1)
      ORDER BY 1, 2, 3, 4, 5`,
     [[...JOB_ROLE_NAMES]],
   );
@@ -291,6 +296,34 @@ async function verifyEffective(client: SqlClient): Promise<void> {
   }
 }
 
+/** The API role's search_path is rewritten, so it must not be a role whose settings the owner already uses. */
+async function assertApiRole(client: SqlClient, api: string): Promise<void> {
+  if (await flag(client, 'SELECT $1 = current_user AS ok', [api])) {
+    throw new Error(`API_ROLE ${api} is the migrating role`);
+  }
+  if ((JOB_ROLE_NAMES as readonly string[]).includes(api)) {
+    throw new Error(`API_ROLE ${api} is a job role`);
+  }
+  if (await flag(client, `SELECT pg_has_role(current_user, $1, 'USAGE') AS ok`, [api])) {
+    throw new Error(`API_ROLE ${api}: the migrating role has the privileges of it`);
+  }
+}
+
+/** The owner acts as job_weights only inside the handoff; any grant left behind fails the run. */
+async function assertOwnerOutsideWeightsRole(client: SqlClient): Promise<void> {
+  for (const privilege of ['USAGE', 'SET']) {
+    const held = await flag(client, `SELECT pg_has_role(current_user, $1, $2) AS ok`, [
+      WEIGHTS_ROLE,
+      privilege,
+    ]);
+    if (held) {
+      throw new Error(
+        `the migrating role still has the privileges of ${WEIGHTS_ROLE} (${privilege}) after the handoff`,
+      );
+    }
+  }
+}
+
 async function run(client: SqlClient, statements: string[]): Promise<void> {
   for (const statement of statements) await client.query(statement);
 }
@@ -321,6 +354,7 @@ export async function applyJobRoles(
     if (options.apiRole && !apiQuoted)
       throw new Error(`API_ROLE ${options.apiRole} does not exist`);
     const apiRole = apiQuoted ? { raw: options.apiRole!, quoted: apiQuoted } : undefined;
+    if (apiRole) await assertApiRole(tx, apiRole.raw);
 
     await run(tx, await planRoles(tx));
     await run(tx, await planMemberships(tx));
@@ -340,6 +374,7 @@ export async function applyJobRoles(
       );
     } else {
       await run(tx, await planHandoff(tx, apiRole));
+      await assertOwnerOutsideWeightsRole(tx);
       await run(tx, await planApiSearchPath(tx, apiRole));
       await verifyEffective(tx);
     }
