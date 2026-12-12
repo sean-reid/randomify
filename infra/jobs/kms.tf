@@ -32,6 +32,29 @@ data "aws_iam_policy_document" "jobs_key" {
       values   = ["arn:aws:logs:${local.region}:${local.account_id}:log-group:${local.log_group_prefix}/*"]
     }
   }
+
+  statement {
+    sid = "FlowLogDelivery"
+    actions = [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:DescribeKey",
+    ]
+    resources = ["*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["delivery.logs.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
 }
 
 resource "aws_kms_key" "jobs" {
