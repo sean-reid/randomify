@@ -151,16 +151,29 @@ async function applyTrigramIndex(client: SqlClient): Promise<void> {
   }
 }
 
-const CREATE_NAME = /CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF NOT EXISTS\s+(\w+)/i;
+const CREATE_HEAD = /^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF NOT EXISTS\s+([^\s(]+)/i;
+const BARE_NAME = /^[a-z_][a-z0-9_]*$/;
+
+/** The relation a CREATE statement makes, or undefined for any other statement. */
+function createdRelation(statement: string): string | undefined {
+  if (!/^CREATE\b/i.test(statement)) return undefined;
+  const name = CREATE_HEAD.exec(statement)?.[1];
+  if (name === undefined) throw new Error(`cannot classify: ${statement.slice(0, 60)}`);
+  if (!BARE_NAME.test(name)) {
+    throw new Error(`relation names must be bare lowercase identifiers, got ${name}`);
+  }
+  return name;
+}
 
 /**
  * Run a DDL script, skipping each CREATE TABLE / CREATE INDEX whose relation
  * already exists: even an IF NOT EXISTS index build locks its table first, so
  * a rerun could queue behind a long writer and block everyone behind it.
+ * Changing an existing index's definition needs a new name.
  */
 export async function applyCreates(client: SqlClient, script: string): Promise<void> {
   const statements = statementsOf(script);
-  const names = statements.flatMap((s) => CREATE_NAME.exec(s)?.[1] ?? []);
+  const names = statements.flatMap((s) => createdRelation(s) ?? []);
   const { rows } = await client.query(
     `SELECT relname FROM pg_class
      WHERE relnamespace = current_schema()::regnamespace AND relname = ANY($1)`,
@@ -168,14 +181,26 @@ export async function applyCreates(client: SqlClient, script: string): Promise<v
   );
   const present = new Set(rows.map((r) => String(r.relname)));
   for (const statement of statements) {
-    const name = CREATE_NAME.exec(statement)?.[1];
+    const name = createdRelation(statement);
     if (name === undefined || !present.has(name)) await client.query(statement);
   }
 }
 
+function semicolonInString(sql: string): boolean {
+  let inString = false;
+  for (const ch of sql) {
+    if (ch === "'") inString = !inString;
+    else if (ch === ';' && inString) return true;
+  }
+  return false;
+}
+
 /** Split a DDL script into statements for clients that reject multi-statement
- * queries. */
-function statementsOf(sql: string): string[] {
+ * queries. Refuses anything a split on semicolons could mis-cut. */
+export function statementsOf(sql: string): string[] {
+  if (/--|\/\*|\$\$|"/.test(sql) || semicolonInString(sql)) {
+    throw new Error('DDL scripts may not hold comments, double quotes, $$, or a ; inside a string');
+  }
   return sql
     .split(';')
     .map((s) => s.trim())

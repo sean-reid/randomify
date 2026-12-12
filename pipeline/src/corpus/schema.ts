@@ -4,6 +4,7 @@
  * pipeline rebuilds and swaps the contents atomically (see export.ts), so
  * readers always see a complete corpus.
  */
+/** recording.cover_thumb: NULL is not attempted, '' is permanently unavailable, else a base64 WebP. */
 const BASE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS artist (
   id       TEXT PRIMARY KEY,
@@ -29,7 +30,6 @@ CREATE TABLE IF NOT EXISTS recording (
   language          TEXT,
   cover_art_url     TEXT,
   preview_url       TEXT,
-  -- cover_thumb: NULL = not attempted, '' = fetched and permanently unavailable, else base64 WebP
   cover_thumb       TEXT,
   genres            TEXT[] NOT NULL DEFAULT '{}'
 );
@@ -47,7 +47,12 @@ CREATE TABLE IF NOT EXISTS platform_link (
 /**
  * The weight index the sampler walks. Kept apart from the base tables because
  * the daily rebuild creates a fresh copy of exactly these in a scratch schema
- * and swaps it in (see rebuildWeights).
+ * and swaps it in (see rebuildWeights). sample_recording is a recording-level
+ * sampling index for strict filtered spins: the prefix-sum walk cannot be
+ * filtered, so a filtered spin draws one weighted row there. facet_catalog is
+ * the unfiltered facet list, materialized so the no-filter /facets call is a
+ * table read. A script here may hold no comments, quotes, or $$, because
+ * statementsOf splits on semicolons.
  */
 export const WEIGHT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS facet_value (
@@ -86,12 +91,6 @@ CREATE TABLE IF NOT EXISTS release_group_recording (
 );
 CREATE INDEX IF NOT EXISTS release_group_recording_walk ON release_group_recording (release_group_id, cum_index);
 
--- Denormalized, recording-level sampling index for strict filtered spins. The
--- prefix-sum walk above cannot be filtered (removing rows corrupts the cumulative
--- weights), so a filtered spin instead draws one row here with a weighted key
--- (see SPIN_FILTERED_SQL). Every filterable attribute lives on one indexed row so
--- the WHERE matches the returned recording exactly. weight mirrors the
--- artist/release-group/recording sub-walk to keep the alpha tempering.
 CREATE TABLE IF NOT EXISTS sample_recording (
   recording_id  TEXT PRIMARY KEY,
   artist_id     TEXT NOT NULL,
@@ -107,10 +106,6 @@ CREATE INDEX IF NOT EXISTS sample_recording_country ON sample_recording (country
 CREATE INDEX IF NOT EXISTS sample_recording_language ON sample_recording (language);
 CREATE INDEX IF NOT EXISTS sample_recording_artist ON sample_recording (artist_id);
 
--- The full, unfiltered facet catalog (every value and its total song count),
--- materialized at build time so the no-filter /facets call is a cheap table read
--- instead of a full-corpus GROUP BY. Filtered /facets calls aggregate the smaller
--- matched set live.
 CREATE TABLE IF NOT EXISTS facet_catalog (
   dimension  TEXT NOT NULL,
   value      TEXT NOT NULL,
