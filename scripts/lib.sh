@@ -30,6 +30,7 @@ fi
 
 # load_env <env> - source data/musicbrainz/<env>.env (gitignored). Expected vars:
 #   DATABASE_URL    Neon connection string for this environment's corpus
+#   WEIGHTS_DATABASE_URL  job_weights connection string for rebuild-weights (optional; required once migrate hands the weight tables over)
 #   CANDIDATE_LIMIT cap on backlog candidates (1000 for dev/staging; unset = full, prod)
 #   RESOLVE_LIMIT   recordings to resolve per run (default 1000)
 #   HEALTHCHECK_URL healthchecks.io ping URL for the running job (optional)
