@@ -1,6 +1,11 @@
 import type { LinkKind, PlatformId } from '@randomify/shared';
 import { bulkUpsert } from '../corpus/bulk.js';
-import { addMissingColumns, type ColumnMigration, type SqlClient } from '../corpus/export.js';
+import {
+  addMissingColumns,
+  applyCreates,
+  type ColumnMigration,
+  type SqlClient,
+} from '../corpus/export.js';
 import type { Resolution } from '../resolvers/types.js';
 import type { ResolutionCache } from './resolve-batch.js';
 
@@ -46,7 +51,7 @@ const PRELOAD_CHUNK = 5000;
 
 /** Create the cache table if it does not exist, then apply column migrations. */
 export async function applyCacheSchema(client: SqlClient): Promise<void> {
-  await client.query(CACHE_SCHEMA);
+  await applyCreates(client, CACHE_SCHEMA);
   await addMissingColumns(client, 'resolution_cache', CACHE_MIGRATIONS);
 }
 

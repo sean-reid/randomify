@@ -44,7 +44,7 @@ describe('migrate', () => {
     expect(await catalog(db)).toBe(before);
   });
 
-  it('issues no ALTER and only guarded DDL on a rerun', async () => {
+  it('issues no CREATE, ALTER or DROP on a rerun', async () => {
     const db = new PGlite();
     await migrate(client(db));
     const seen: string[] = [];
@@ -54,9 +54,27 @@ describe('migrate', () => {
         return db.query(sql, params);
       },
     });
-    expect(seen.filter((q) => /ALTER\s+TABLE/i.test(q))).toEqual([]);
-    const ddl = seen.filter((q) => /^\s*(CREATE|ALTER|DROP)\b/i.test(q));
-    expect(ddl.filter((q) => !/IF (NOT )?EXISTS/i.test(q))).toEqual([]);
+    expect(seen.filter((q) => /^\s*(CREATE|ALTER|DROP)\b/i.test(q))).toEqual([]);
+  });
+});
+
+describe('migrate on a database missing one index', () => {
+  it('recreates only what is missing', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await db.query('DROP INDEX recording_backlog_unresolved');
+    const seen: string[] = [];
+    await migrate({
+      query: (sql, params) => {
+        seen.push(sql);
+        return db.query(sql, params);
+      },
+    });
+    expect(seen.filter((q) => /^\s*CREATE/i.test(q))).toHaveLength(1);
+    const r = await db.query(
+      `SELECT 1 FROM pg_indexes WHERE indexname = 'recording_backlog_unresolved'`,
+    );
+    expect(r.rows).toHaveLength(1);
   });
 });
 

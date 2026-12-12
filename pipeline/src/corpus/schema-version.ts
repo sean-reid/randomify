@@ -1,4 +1,4 @@
-import type { SqlClient } from './export.js';
+import { applyCreates, type SqlClient } from './export.js';
 
 /** Bump whenever a migration is added; jobs refuse a database older than the build. */
 export const SCHEMA_VERSION = 1;
@@ -10,7 +10,7 @@ const VERSION_DDL = `CREATE TABLE IF NOT EXISTS schema_version (
 
 /** Record SCHEMA_VERSION once every migration has applied; never lowers it. */
 export async function recordSchemaVersion(client: SqlClient): Promise<void> {
-  await client.query(VERSION_DDL);
+  await applyCreates(client, VERSION_DDL);
   await client.query(
     `INSERT INTO schema_version (id, version) VALUES (true, $1)
      ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version

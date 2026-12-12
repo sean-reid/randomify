@@ -134,10 +134,44 @@ export async function addMissingColumns(
  * production (Neon), but PGlite has no pg_trgm, and the query is still correct
  * without the index (just a scan). So these are applied but tolerated to fail.
  */
-const OPTIONAL_INDEXES = [
-  'CREATE EXTENSION IF NOT EXISTS pg_trgm',
-  'CREATE INDEX IF NOT EXISTS artist_name_trgm ON artist USING gin (name gin_trgm_ops)',
-];
+const TRIGRAM_INDEX =
+  'CREATE INDEX IF NOT EXISTS artist_name_trgm ON artist USING gin (name gin_trgm_ops)';
+
+async function applyTrigramIndex(client: SqlClient): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT (SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm') AS installed,
+            (SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_trgm') AS available`,
+  );
+  if (Number(rows[0]?.available) === 0) return;
+  try {
+    if (Number(rows[0]?.installed) === 0) await client.query('CREATE EXTENSION pg_trgm');
+    await applyCreates(client, TRIGRAM_INDEX);
+  } catch {
+    // Not permitted to install the extension; the ILIKE search still works unindexed.
+  }
+}
+
+const CREATE_NAME = /CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF NOT EXISTS\s+(\w+)/i;
+
+/**
+ * Run a DDL script, skipping each CREATE TABLE / CREATE INDEX whose relation
+ * already exists: even an IF NOT EXISTS index build locks its table first, so
+ * a rerun could queue behind a long writer and block everyone behind it.
+ */
+export async function applyCreates(client: SqlClient, script: string): Promise<void> {
+  const statements = statementsOf(script);
+  const names = statements.flatMap((s) => CREATE_NAME.exec(s)?.[1] ?? []);
+  const { rows } = await client.query(
+    `SELECT relname FROM pg_class
+     WHERE relnamespace = current_schema()::regnamespace AND relname = ANY($1)`,
+    [names],
+  );
+  const present = new Set(rows.map((r) => String(r.relname)));
+  for (const statement of statements) {
+    const name = CREATE_NAME.exec(statement)?.[1];
+    if (name === undefined || !present.has(name)) await client.query(statement);
+  }
+}
 
 /** Split a DDL script into statements for clients that reject multi-statement
  * queries. */
@@ -156,15 +190,9 @@ export async function applyWeightSchema(client: SqlClient): Promise<void> {
 
 /** Create the corpus tables if they do not exist, then apply column migrations. */
 export async function applySchema(client: SqlClient): Promise<void> {
-  for (const statement of statementsOf(SCHEMA_SQL)) await client.query(statement);
+  await applyCreates(client, SCHEMA_SQL);
   await addMissingColumns(client, 'recording', SCHEMA_MIGRATIONS);
-  for (const stmt of OPTIONAL_INDEXES) {
-    try {
-      await client.query(stmt);
-    } catch {
-      // pg_trgm not available (e.g. PGlite); the ILIKE search still works unindexed.
-    }
-  }
+  await applyTrigramIndex(client);
 }
 
 /** Bulk INSERT into a freshly-truncated table via array-bound `unnest`. */

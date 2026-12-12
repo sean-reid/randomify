@@ -1,7 +1,12 @@
 import type { NormalizedRecording } from '../ingest/ingest.js';
 import { assertMigrated } from '../corpus/schema-version.js';
 import { bulkUpsert, toPgArray } from '../corpus/bulk.js';
-import { addMissingColumns, type ColumnMigration, type SqlClient } from '../corpus/export.js';
+import {
+  addMissingColumns,
+  applyCreates,
+  type ColumnMigration,
+  type SqlClient,
+} from '../corpus/export.js';
 import { prioritize } from './prioritize.js';
 
 /**
@@ -40,11 +45,7 @@ const BACKLOG_MIGRATIONS: ColumnMigration[] = [
 ];
 
 export async function applyBacklogSchema(client: SqlClient): Promise<void> {
-  for (const stmt of BACKLOG_SCHEMA.split(';')
-    .map((s) => s.trim())
-    .filter(Boolean)) {
-    await client.query(stmt);
-  }
+  await applyCreates(client, BACKLOG_SCHEMA);
   await addMissingColumns(client, 'recording_backlog', BACKLOG_MIGRATIONS);
 }
 
