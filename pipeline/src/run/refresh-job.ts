@@ -35,7 +35,11 @@ export async function runRefreshJob(
     console.log(JSON.stringify(result, null, 2));
     return 'done';
   } catch (error) {
-    if (runtime.signal?.aborted) return 'stopped';
+    if (runtime.signal?.aborted && isAbort(error, runtime.signal)) return 'stopped';
     throw error;
   }
+}
+
+function isAbort(error: unknown, signal: AbortSignal): boolean {
+  return error === signal.reason || (error instanceof Error && error.name === 'AbortError');
 }

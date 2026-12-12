@@ -1,9 +1,13 @@
 import { mkdir, rm } from 'node:fs/promises';
-import { isAbsolute, join, parse, resolve } from 'node:path';
+import { isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { extractDump } from './extract-dump.js';
 import { fetchDump, type FetchDumpOptions } from './fetch-dump.js';
 import { withJobLock } from './job-lock.js';
-import { rebuildBacklog, type RefreshBacklogResult } from './refresh-backlog.js';
+import {
+  rebuildBacklog,
+  type RefreshBacklogOptions,
+  type RefreshBacklogResult,
+} from './refresh-backlog.js';
 
 const CORE_ARCHIVE = 'mbdump.tar.bz2';
 const DERIVED_ARCHIVE = 'mbdump-derived.tar.bz2';
@@ -41,6 +45,8 @@ export interface RunRefreshOptions {
   signal?: AbortSignal | undefined;
   /** Called when the job lock is lost. Defaults to exiting the process. */
   onLost?: ((error: Error) => void) | undefined;
+  /** Rebuilds the backlog from the extracted tables; tests replace it. */
+  rebuild?: ((opts: RefreshBacklogOptions) => Promise<RefreshBacklogResult>) | undefined;
   /** Network overrides for the dump download (test servers). */
   fetch?: Partial<Omit<FetchDumpOptions, 'outDir' | 'archives' | 'dump' | 'signal'>> | undefined;
 }
@@ -49,9 +55,11 @@ export interface RunRefreshResult extends RefreshBacklogResult {
   dump: string;
 }
 
+/** An absolute path at least two levels deep, so a mount point or top-level directory is never removed. */
 function checkScratch(dir: string): string {
   const path = resolve(dir);
-  if (!isAbsolute(dir) || path === parse(path).root) throw new Error(`bad scratch dir: ${dir}`);
+  const depth = path.slice(parse(path).root.length).split(sep).filter(Boolean).length;
+  if (!isAbsolute(dir) || depth < 2) throw new Error(`bad scratch dir: ${dir}`);
   return path;
 }
 
@@ -75,24 +83,24 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
         await mkdir(scratch, { recursive: true, mode: 0o700 });
         signal?.throwIfAborted();
 
-        const fetchOne = (archive: string, dump?: string) =>
+        const fetchOne = (archive: string, dump?: string, onDump?: (name: string) => void) =>
           fetchDump({
             ...opts.fetch,
             outDir: scratch,
             archives: [archive],
             ...(dump ? { dump } : {}),
             ...(signal ? { signal } : {}),
-            onDump: (name) => console.log(`dump ${name}`),
+            ...(onDump ? { onDump } : {}),
           });
 
-        const core = await fetchOne(CORE_ARCHIVE, opts.dump);
+        const core = await fetchOne(CORE_ARCHIVE, opts.dump, (name) => console.log(`dump ${name}`));
         await extractAndDrop(core.files[CORE_ARCHIVE]!, scratch, CORE_TABLES, signal);
 
         const derived = await fetchOne(DERIVED_ARCHIVE, core.dump);
         await extractAndDrop(derived.files[DERIVED_ARCHIVE]!, scratch, DERIVED_TABLES, signal);
 
         signal?.throwIfAborted();
-        const backlog = await rebuildBacklog({
+        const backlog = await (opts.rebuild ?? rebuildBacklog)({
           dumpDir: join(scratch, 'mbdump'),
           databaseUrl: opts.databaseUrl,
           candidateLimit: opts.candidateLimit,

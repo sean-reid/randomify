@@ -71,6 +71,27 @@ async function start(
 const archiveRequests = () => dump!.requests.filter((r) => r.endsWith('.tar.bz2'));
 
 describe('runRefresh', () => {
+  it('extracts both archives into one mbdump directory and rebuilds from it', async () => {
+    const opts = await start(CORE_TABLES);
+    let seen: string[] = [];
+    const result = await runRefresh({
+      ...opts,
+      candidateLimit: 5,
+      rebuild: async ({ dumpDir, candidateLimit }) => {
+        seen = (await readdir(dumpDir)).sort();
+        return { candidates: 3, cap: candidateLimit ?? null };
+      },
+    });
+    expect(result).toEqual({ dump: DUMP, candidates: 3, cap: 5 });
+    expect(seen).toEqual([...CORE_TABLES, ...DERIVED_TABLES].sort());
+    expect(archiveRequests()).toEqual([
+      `/${DUMP}/mbdump.tar.bz2`,
+      `/${DUMP}/mbdump-derived.tar.bz2`,
+    ]);
+    expect(dump!.requests.filter((r) => r === '/LATEST')).toHaveLength(1);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
   it('does nothing when another run holds the lock', async () => {
     const opts = await start(CORE_TABLES, false);
     await expect(runRefresh(opts)).resolves.toBeNull();
@@ -120,6 +141,7 @@ describe('runRefresh', () => {
       /bad scratch/,
     );
     await expect(runRefresh({ ...opts, scratchDir: '/' })).rejects.toThrow(/bad scratch/);
+    await expect(runRefresh({ ...opts, scratchDir: '/scratch' })).rejects.toThrow(/bad scratch/);
   });
 });
 
@@ -133,6 +155,25 @@ describe('runRefreshJob', () => {
     const opts = await start(CORE_TABLES);
     await expect(runRefreshJob(opts, { signal: AbortSignal.abort() })).resolves.toBe('stopped');
     await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('reports done with the rebuilt backlog', async () => {
+    const opts = await start(CORE_TABLES);
+    const config = { ...opts, rebuild: async () => ({ candidates: 1, cap: null }) };
+    await expect(runRefreshJob(config)).resolves.toBe('done');
+  });
+
+  it('rethrows a real failure that lands after a stop was asked for', async () => {
+    const opts = await start(CORE_TABLES);
+    const controller = new AbortController();
+    const config = {
+      ...opts,
+      rebuild: async (): Promise<never> => {
+        controller.abort();
+        throw new Error('boom');
+      },
+    };
+    await expect(runRefreshJob(config, { signal: controller.signal })).rejects.toThrow('boom');
   });
 
   it('rethrows a failure it was not asked to stop for', async () => {
