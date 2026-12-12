@@ -4,6 +4,8 @@ import type { Env } from './env.js';
 
 const MIN_PLAIN_LENGTH = 3;
 const MIN_BOUNDED_LENGTH = 2;
+/** DATABASE_URL and the load's per-step DATABASE_URL_<STEP>. */
+const DATABASE_URL_NAME = /^DATABASE_URL(_[A-Z]+)?$/;
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
 function decoded(value: string): string {
@@ -44,9 +46,10 @@ export function secretsFrom(env: Env): Secrets {
     add(bounded, MIN_BOUNDED_LENGTH, url.hostname);
     add(bounded, MIN_BOUNDED_LENGTH, url.host);
   };
-  if (env.DATABASE_URL) {
-    addDatabaseUrl(env.DATABASE_URL);
-    addDatabaseUrl(directUrl(env.DATABASE_URL));
+  for (const [name, value] of Object.entries(env)) {
+    if (!value || !DATABASE_URL_NAME.test(name)) continue;
+    addDatabaseUrl(value);
+    addDatabaseUrl(directUrl(value));
   }
   add(plain, MIN_PLAIN_LENGTH, env.HEALTHCHECK_URL);
   add(plain, MIN_PLAIN_LENGTH, env.NTFY_TOPIC);

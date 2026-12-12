@@ -267,6 +267,21 @@ describe('job entrypoint', () => {
     await expect(runJobInProcess('syntax', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
   });
 
+  it("redacts a load step's role URL from a failure", async () => {
+    const url = 'postgres://job_thumbs:thumb5-s3cret@ep-x.neon.tech/app';
+    const jobs = {
+      load: { capSeconds: 60, run: () => Promise.reject(new Error(`cannot reach ${url}`)) },
+    };
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await expect(runJobInProcess('load', { DATABASE_URL_THUMBS: url }, jobs)).resolves.toBe(
+      EXIT_CODES.failure,
+    );
+    const out = printed.mock.calls.flat().join('\n');
+    expect(out).toContain('[redacted]');
+    expect(out).not.toContain('thumb5-s3cret');
+  });
+
   async function runLeaking(mode: string) {
     const secrets = [
       'postgres://us3r:p%40ssw0rd%21@db-host-pooler.internal:5432/app',
