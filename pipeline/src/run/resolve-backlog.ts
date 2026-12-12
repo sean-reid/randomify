@@ -1,5 +1,5 @@
 import type { PlatformId } from '@randomify/shared';
-import { assertMigrated } from '../corpus/assert-migrated.js';
+import { assertMigrated } from '../corpus/schema-version.js';
 import { BASE_TABLES } from '../corpus/schema.js';
 import type { SqlClient } from '../corpus/export.js';
 import { upsertCorpus } from '../corpus/upsert.js';

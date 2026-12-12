@@ -1,8 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
-import { assertMigrated } from '../corpus/assert-migrated.js';
+import { assertMigrated } from '../corpus/schema-version.js';
 import { fillCoverThumbs } from '../corpus/cover-thumbs.js';
-import type { SqlClient } from '../corpus/export.js';
+import { applySchema, type SqlClient } from '../corpus/export.js';
 import { CORPUS_TABLES } from '../corpus/schema.js';
 import { populateBacklog } from './backlog.js';
 import { migrate } from './migrate-schema.js';
@@ -44,7 +44,7 @@ describe('migrate', () => {
     expect(await catalog(db)).toBe(before);
   });
 
-  it('issues no CREATE TABLE or ALTER that is not guarded by IF NOT EXISTS on a rerun', async () => {
+  it('issues no ALTER and only guarded DDL on a rerun', async () => {
     const db = new PGlite();
     await migrate(client(db));
     const seen: string[] = [];
@@ -54,6 +54,7 @@ describe('migrate', () => {
         return db.query(sql, params);
       },
     });
+    expect(seen.filter((q) => /ALTER\s+TABLE/i.test(q))).toEqual([]);
     const ddl = seen.filter((q) => /^\s*(CREATE|ALTER|DROP)\b/i.test(q));
     expect(ddl.filter((q) => !/IF (NOT )?EXISTS/i.test(q))).toEqual([]);
   });
@@ -82,12 +83,77 @@ describe('jobs against an unmigrated database', () => {
     await expect(fillCoverThumbs(client(db))).rejects.toThrow(hint);
   });
 
-  it('creates no tables while failing', async () => {
+  const jobs: [string, (db: PGlite) => Promise<unknown>][] = [
+    ['refresh', (db) => populateBacklog(client(db), [])],
+    ['resolve', (db) => resolveBacklog(client(db), { limit: 1 })],
+    ['weights', (db) => rebuildWeights(client(db))],
+    ['thumbs', (db) => fillCoverThumbs(client(db))],
+  ];
+
+  it.each(jobs)('%s creates no tables or schemas while failing', async (_name, run) => {
     const db = new PGlite();
-    await expect(resolveBacklog(client(db), { limit: 1 })).rejects.toThrow(hint);
-    const res = await db.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`,
+    await expect(run(db)).rejects.toThrow(hint);
+    const tables = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`,
     );
-    expect(res.rows[0]!.n).toBe(0);
+    const schemas = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_namespace WHERE nspname = 'weights_next'`,
+    );
+    expect([tables.rows[0]!.n, schemas.rows[0]!.n]).toEqual([0, 0]);
+  });
+
+  it.each(jobs)(
+    '%s fails on a partially migrated database until migrate completes it',
+    async (_name, run) => {
+      const db = new PGlite();
+      await applySchema(db);
+      await expect(run(db)).rejects.toThrow(hint);
+      await migrate(client(db));
+      await expect(run(db)).resolves.not.toThrow();
+    },
+  );
+
+  it('fails when a table is dropped after migrating', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await db.query('DROP TABLE resolution_cache');
+    await expect(resolveBacklog(client(db), { limit: 1 })).rejects.toThrow(/resolution_cache/);
+  });
+
+  it('fails on a database migrated by an older build and migrate brings it current', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await db.query('UPDATE schema_version SET version = 0');
+    await expect(populateBacklog(client(db), [])).rejects.toThrow(/version 0/);
+    await migrate(client(db));
+    await expect(populateBacklog(client(db), [])).resolves.toBeUndefined();
+  });
+
+  it('adds a missing backlog column and leaves existing rows alone', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await db.query(`ALTER TABLE recording_backlog DROP COLUMN streaming_links`);
+    await migrate(client(db));
+    const cols = await db.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_name = 'recording_backlog' AND column_name = 'streaming_links'`,
+    );
+    expect(cols.rows).toHaveLength(1);
+  });
+});
+
+describe('migrate with a failed cover-thumb index', () => {
+  it('rebuilds an invalid index', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await db.query(
+      `UPDATE pg_index SET indisvalid = false
+       WHERE indexrelid = 'recording_cover_thumb_todo'::regclass`,
+    );
+    await migrate(client(db));
+    const r = await db.query(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = 'recording_cover_thumb_todo'::regclass`,
+    );
+    expect(r.rows).toEqual([{ indisvalid: true }]);
   });
 });

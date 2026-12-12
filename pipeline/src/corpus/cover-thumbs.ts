@@ -4,7 +4,7 @@ import {
   rateLimitedFetch,
   type BinaryFetchLike,
 } from '../resolvers/http.js';
-import { assertMigrated } from './assert-migrated.js';
+import { assertMigrated } from './schema-version.js';
 import type { SqlClient } from './export.js';
 
 export const MAX_THUMB_BYTES = 4096;

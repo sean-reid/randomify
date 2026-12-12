@@ -1,4 +1,5 @@
 import { ensureCoverThumbIndex } from '../corpus/cover-thumbs.js';
+import { recordSchemaVersion } from '../corpus/schema-version.js';
 import { applySchema, type SqlClient } from '../corpus/export.js';
 import { applyBacklogSchema } from './backlog.js';
 import { applyCacheSchema } from './postgres-cache.js';
@@ -9,4 +10,5 @@ export async function migrate(client: SqlClient): Promise<void> {
   await applyBacklogSchema(client);
   await applyCacheSchema(client);
   await ensureCoverThumbIndex(client);
+  await recordSchemaVersion(client);
 }

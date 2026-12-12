@@ -1,4 +1,4 @@
-import { assertMigrated } from '../corpus/assert-migrated.js';
+import { assertMigrated } from '../corpus/schema-version.js';
 import { applyWeightSchema, withTransaction, type SqlClient } from '../corpus/export.js';
 import { BASE_TABLES, WEIGHT_TABLES } from '../corpus/schema.js';
 import { fillWeightTables } from '../corpus/weights-sql.js';
