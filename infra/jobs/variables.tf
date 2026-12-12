@@ -8,3 +8,13 @@ variable "dns_catch_all_action" {
     error_message = "dns_catch_all_action must be ALERT or BLOCK."
   }
 }
+
+variable "image_digest" {
+  description = "Digest of the pipeline image in ECR that every job runs, as sha256:<64 hex>."
+  type        = string
+
+  validation {
+    condition     = can(regex("^sha256:[a-f0-9]{64}$", var.image_digest))
+    error_message = "image_digest must look like sha256:<64 lowercase hex characters>."
+  }
+}
