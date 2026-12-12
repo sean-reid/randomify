@@ -118,7 +118,10 @@ resource "aws_s3_bucket_policy" "flow_logs" {
   bucket = aws_s3_bucket.flow_logs.id
   policy = data.aws_iam_policy_document.flow_logs.json
 
-  depends_on = [aws_s3_bucket_public_access_block.flow_logs]
+  depends_on = [
+    aws_s3_bucket_public_access_block.flow_logs,
+    aws_s3_account_public_access_block.account,
+  ]
 }
 
 resource "aws_flow_log" "jobs" {
