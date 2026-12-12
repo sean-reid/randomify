@@ -170,7 +170,7 @@ async function weightOwners(): Promise<string[]> {
 
 async function weightTablesIn(schema: string): Promise<number> {
   const rows = await adminQuery(
-    `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = '${schema}'::regnamespace
+    `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = to_regnamespace('${schema}')
        AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
     DATABASE,
   );
@@ -184,9 +184,43 @@ async function apiCanRead(): Promise<void> {
   }
 }
 
+const API_SOURCE = new URL('../../../apps/api/src/postgres-corpus.ts', import.meta.url);
+
+/** Every query the API issues, run through its own provider on a connection as `url`. */
+async function exerciseApi(url: string): Promise<void> {
+  const { PostgresCorpusProvider } = (await import(/* @vite-ignore */ API_SOURCE.href)) as {
+    PostgresCorpusProvider: new (client: SqlClient) => {
+      ping(): Promise<void>;
+      spin(input: object): Promise<{ song: { recordingId: string } } | null>;
+      spinFiltered(input: object): Promise<{ song: { recordingId: string } } | null>;
+      facets(filters: object): Promise<Record<string, unknown[]>>;
+      searchArtists(query: string, filters: object): Promise<unknown[]>;
+    };
+  };
+  await as(url, async (c) => {
+    const api = new PostgresCorpusProvider(c);
+    await api.ping();
+    const spun = await api.spin({
+      facet: 'genre',
+      facetDraw: 0.5,
+      artistDraws: [0.5],
+      releaseGroupDraw: 0.5,
+      recordingDraw: 0.5,
+      exclude: new Set<string>(),
+    });
+    expect(spun?.song.recordingId).toBeTruthy();
+    const filters = { genres: ['rock'], countries: ['US'] };
+    expect((await api.spinFiltered({ filters, exclude: new Set<string>() }))?.song).toBeTruthy();
+    expect((await api.facets({})).genre!.length).toBeGreaterThan(0);
+    expect((await api.facets(filters)).decade!.length).toBeGreaterThan(0);
+    expect(await api.searchArtists('a', {})).not.toHaveLength(0);
+  });
+}
+
 describe.skipIf(!adminUrl)('per-job database roles', () => {
   let passwordsAfterMigrate: string[] = ['unset'];
-  const migrateAsOwner = (): Promise<void> => as(ownerUrl(), (c) => migrate(c, c, true));
+  const migrateAsOwner = (): Promise<void> =>
+    as(ownerUrl(), (c) => migrate(c, c, { handOffWeights: true }));
 
   beforeAll(async () => {
     await dropFixtures();
@@ -563,7 +597,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
             : {}),
         },
         c,
-        true,
+        {},
       ),
     );
     expect(seen.filter((q) => /^\s*(CREATE|ALTER|DROP|GRANT|REVOKE)\b/i.test(q))).toEqual([]);
@@ -583,7 +617,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await adminQuery(`GRANT ${API} TO ${OWNER} WITH INHERIT TRUE`);
     let error: unknown;
     try {
-      error = await as(ownerUrl(), (c) => migrate(c, c, true)).catch((e: unknown) => e);
+      error = await as(ownerUrl(), (c) => migrate(c, c, {})).catch((e: unknown) => e);
     } finally {
       await adminQuery(`REVOKE INHERIT OPTION FOR ${API} FROM ${OWNER}`);
     }
@@ -666,56 +700,85 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     expect(rows.length).toBe(1);
   });
 
-  it('before the roles step the owner runs weights as before, and the roles step then hands the tables over', async () => {
+  it('hands the weight tables over only when asked, and keeps the API reading throughout', async () => {
     await adminQuery(`CREATE DATABASE ${UNSET_DATABASE} OWNER ${OWNER}`);
     const url = urlFor(OWNER, PASSWORD, UNSET_DATABASE);
-    await as(url, (c) => migrate(c, c));
-    await as(url, (c) => c.query('GRANT SELECT ON artist TO PUBLIC'));
-    await as(url, (c) => migrate(c, c));
-    const state = (): Promise<Record<string, unknown>[]> =>
-      adminQuery(
-        `SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname IN ('weights', 'weights_next')) AS no_schemas,
-                has_table_privilege('public', 'artist', 'SELECT') AS public_read,
-                has_database_privilege('public', current_database(), 'TEMPORARY') AS public_temp,
-                (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'public'::regnamespace
-                   AND relowner = 'job_weights'::regrole) AS owned_by_weights`,
-        UNSET_DATABASE,
+    const apiHere = urlFor(API, PASSWORD, UNSET_DATABASE);
+    const plain = (): Promise<void> => as(url, (c) => migrate(c, c, {}));
+    const handOff = (): Promise<void> => as(url, (c) => migrate(c, c, { handOffWeights: true }));
+    const where = async (schema: string): Promise<number> =>
+      Number(
+        (
+          await adminQuery(
+            `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = to_regnamespace('${schema}')
+               AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
+            UNSET_DATABASE,
+          )
+        )[0]!.n,
       );
-    expect((await state())[0]).toEqual({
-      no_schemas: true,
-      public_read: true,
-      public_temp: true,
-      owned_by_weights: 0,
+    const unreadable = async (): Promise<string[]> => {
+      const out: string[] = [];
+      for (const table of CORPUS_TABLES) {
+        const message = await refused(apiHere, `SELECT 1 FROM ${table}`);
+        if (message !== 'ALLOWED') out.push(`${table}: ${message}`);
+      }
+      return out;
+    };
+
+    await as(url, (c) => migrate(c, c));
+    await as(url, async (c) => {
+      await c.query(`INSERT INTO artist VALUES ('a1', 'Band', 'US')`);
+      await c.query(`INSERT INTO release_group VALUES ('rg1', 'a1', 'Album', 1999)`);
+      await c.query(
+        `INSERT INTO recording (id, artist_id, release_group_id, title, year, language, genres)
+         VALUES ('r1', 'a1', 'rg1', 'Song', 1999, 'eng', '{rock}')`,
+      );
+      await c.query(
+        `INSERT INTO platform_link VALUES ('r1', 'deezer', 'https://example.com/r1', 'exact', 1)`,
+      );
+      await rebuildWeights(c);
     });
 
+    await plain();
+    await plain();
+    expect(await where('public')).toBe(6);
+    expect(await where('weights')).toBe(0);
+    expect(await unreadable()).toEqual([]);
+    await exerciseApi(apiHere);
     await as(url, (c) => rebuildWeights(c));
-    const inPublic = await adminQuery(
-      `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = 'public'::regnamespace
-         AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
-      UNSET_DATABASE,
-    );
-    expect(inPublic[0]!.n).toBe(6);
 
-    await as(url, (c) => migrate(c, c, true));
-    const moved = await adminQuery(
-      `SELECT (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'weights'::regnamespace
-                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS live,
-              (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'public'::regnamespace
-                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS left_in_public,
-              (SELECT count(DISTINCT relowner)::int FROM pg_class WHERE relnamespace = 'weights'::regnamespace
-                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS owners,
-              has_table_privilege('public', 'artist', 'SELECT') AS public_read,
-              has_table_privilege('${API}', 'weights.facet_value', 'SELECT') AS api_read`,
-      UNSET_DATABASE,
-    );
-    expect(moved[0]).toEqual({
-      live: 6,
-      left_in_public: 0,
-      owners: 1,
-      public_read: false,
-      api_read: true,
-    });
+    await handOff();
+    expect(await where('public')).toBe(0);
+    expect(await where('weights')).toBe(6);
+    expect(await unreadable()).toEqual([]);
+    await exerciseApi(apiHere);
     await expect(as(url, (c) => rebuildWeights(c))).rejects.toThrow(/belong to job_weights/);
+
+    const seen: string[] = [];
+    await as(url, (c) =>
+      migrate(
+        {
+          query: (sql, params) => {
+            seen.push(sql);
+            return c.query(sql, params);
+          },
+          transaction: (fn) =>
+            c.transaction!((tx) =>
+              fn({
+                query: (sql, params) => {
+                  seen.push(sql);
+                  return tx.query(sql, params);
+                },
+              }),
+            ),
+        },
+        c,
+        {},
+      ),
+    );
+    expect(seen.filter((q) => /^\s*(CREATE|ALTER|DROP|GRANT|REVOKE)\b/i.test(q))).toEqual([]);
+    expect(await where('weights')).toBe(6);
+    await exerciseApi(apiHere);
   });
 
   it('is not wedged by default privileges a job role sets for itself', async () => {
@@ -791,7 +854,6 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
 
   describe('api_reader', () => {
     const apiUrl = (): string => urlFor(API, PASSWORD);
-    const API_SOURCE = new URL('../../../apps/api/src/postgres-corpus.ts', import.meta.url);
 
     beforeAll(async () => {
       await asJob('job_weights', 'weights', async (c) => {
@@ -826,35 +888,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     });
 
     it('runs every query the API issues, with its own SQL', async () => {
-      const { PostgresCorpusProvider } = (await import(/* @vite-ignore */ API_SOURCE.href)) as {
-        PostgresCorpusProvider: new (client: SqlClient) => {
-          ping(): Promise<void>;
-          spin(input: object): Promise<{ song: { recordingId: string } } | null>;
-          spinFiltered(input: object): Promise<{ song: { recordingId: string } } | null>;
-          facets(filters: object): Promise<Record<string, unknown[]>>;
-          searchArtists(query: string, filters: object): Promise<unknown[]>;
-        };
-      };
-      await as(apiUrl(), async (c) => {
-        const api = new PostgresCorpusProvider(c);
-        await api.ping();
-        const spun = await api.spin({
-          facet: 'genre',
-          facetDraw: 0.5,
-          artistDraws: [0.5],
-          releaseGroupDraw: 0.5,
-          recordingDraw: 0.5,
-          exclude: new Set<string>(),
-        });
-        expect(spun?.song.recordingId).toBeTruthy();
-        const filters = { genres: ['rock'], countries: ['US'] };
-        expect(
-          (await api.spinFiltered({ filters, exclude: new Set<string>() }))?.song,
-        ).toBeTruthy();
-        expect((await api.facets({})).genre!.length).toBeGreaterThan(0);
-        expect((await api.facets(filters)).decade!.length).toBeGreaterThan(0);
-        expect(await api.searchArtists('a', {})).not.toHaveLength(0);
-      });
+      await exerciseApi(apiUrl());
     });
 
     it('reads every corpus table unqualified once the weight tables are in weights', async () => {

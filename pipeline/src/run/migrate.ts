@@ -9,6 +9,11 @@ import { exitCodeFor, migrate } from './migrate-schema.js';
  * that changes the schema. Exits 3 when only the cover-thumb index failed, and 4 when only the job roles failed.
  *
  * DATABASE_URL  Postgres connection string for the corpus
+ *
+ * --hand-off-weights  move the weight tables to job_weights and let the API role read them
+ *                     there. Without it the handoff never starts, so a scheduled run cannot
+ *                     take the tables from an API that still connects as the owner; once it
+ *                     has happened every run maintains it.
  */
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -32,7 +37,9 @@ try {
         queryTimeoutMillis: INDEX_QUERY_TIMEOUT_MS,
       });
       try {
-        await migrate(client, indexClient, true);
+        await migrate(client, indexClient, {
+          handOffWeights: process.argv.includes('--hand-off-weights'),
+        });
         console.log('schema is up to date');
       } finally {
         await Promise.allSettled([client.close(), indexClient.close()]);

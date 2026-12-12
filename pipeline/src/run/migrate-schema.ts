@@ -2,7 +2,7 @@ import { ensureCoverThumbIndex } from '../corpus/cover-thumbs.js';
 import { recordSchemaVersion } from '../corpus/schema-version.js';
 import { applySchema, type SqlClient } from '../corpus/export.js';
 import { applyBacklogSchema } from './backlog.js';
-import { applyJobRoles } from './job-roles-plan.js';
+import { applyJobRoles, type JobRolesOptions } from './job-roles-plan.js';
 import { weightsHandedOff } from './weights-handoff.js';
 import { applyCacheSchema } from './postgres-cache.js';
 
@@ -49,7 +49,7 @@ export function exitCodeFor(error: unknown): number {
 export async function migrate(
   client: SqlClient,
   indexClient: SqlClient = client,
-  jobRoles = false,
+  jobRoles?: JobRolesOptions,
 ): Promise<void> {
   await applySchema(client, await weightsHandedOff(client));
   await applyBacklogSchema(client);
@@ -63,7 +63,7 @@ export async function migrate(
   }
   if (jobRoles) {
     try {
-      await applyJobRoles(client);
+      await applyJobRoles(client, jobRoles);
     } catch (error) {
       if (indexError === undefined) throw new JobRolesError(error);
       console.error(

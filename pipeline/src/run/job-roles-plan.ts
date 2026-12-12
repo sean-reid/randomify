@@ -10,7 +10,12 @@ import {
   type JobRole,
   type ManagedRole,
 } from './job-roles.js';
-import { flag, planApiSearchPath, planHandoff } from './weights-handoff.js';
+import { flag, planApiSearchPath, planHandoff, weightsHandedOff } from './weights-handoff.js';
+
+export interface JobRolesOptions {
+  /** Start the weights handoff. Once it has happened every run maintains it, with or without this. */
+  handOffWeights?: boolean;
+}
 
 const WEIGHTS_ROLE: JobRole = 'job_weights';
 const PUBLIC_TABLES = [...CORPUS_TABLES, 'recording_backlog', 'resolution_cache', 'schema_version'];
@@ -365,7 +370,10 @@ async function run(client: SqlClient, statements: string[]): Promise<void> {
  * when it already matches. No password is set; the roles cannot log in until
  * rotate-neon-role sets one.
  */
-export async function applyJobRoles(client: SqlClient): Promise<void> {
+export async function applyJobRoles(
+  client: SqlClient,
+  options: JobRolesOptions = {},
+): Promise<void> {
   await withTransaction(client, async (tx) => {
     await tx.query('SET LOCAL search_path = pg_catalog');
     await assertApiRoleIsNotOwner(tx);
@@ -380,8 +388,10 @@ export async function applyJobRoles(client: SqlClient): Promise<void> {
     await run(tx, await planRoleDatabase(tx));
 
     const api = { raw: API_ROLE, quoted: API_ROLE };
-    await run(tx, await planHandoff(tx, api));
-    await assertOwnerOutsideWeightsRole(tx);
+    if (options.handOffWeights || (await weightsHandedOff(tx))) {
+      await run(tx, await planHandoff(tx, api));
+      await assertOwnerOutsideWeightsRole(tx);
+    }
     await run(tx, await planApiSearchPath(tx, api));
     await verifyEffective(tx);
     await verifyApiReader(tx);
