@@ -37,6 +37,10 @@ updates:
       default-days: 7
     commit-message:
       prefix: build(deps)
+    # The build stage's Node major must match the distroless runtime's.
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: terraform
     directories:
