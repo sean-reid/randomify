@@ -25,17 +25,21 @@
     "rebuild-weights": "node dist/run/weights-cli.js",
     "cover-thumbs": "node dist/run/cover-thumbs-cli.js",
     "refresh-backlog": "node dist/run/refresh-backlog-cli.js",
+    "refresh": "node dist/run/refresh-cli.js",
     "fetch-dump": "node dist/run/fetch-dump-cli.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.4-r.1",
     "@randomify/shared": "workspace:*",
     "openpgp": "6.3.3",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "tar-stream": "3.3.0",
+    "unbzip2-stream": "1.4.3"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
     "@types/pg": "^8.23.1",
+    "@types/tar-stream": "3.1.5",
     "vitest": "^5.1.2"
   }
 }
