@@ -1,5 +1,6 @@
+import { assertMigrated } from '../corpus/schema-version.js';
 import { applyWeightSchema, withTransaction, type SqlClient } from '../corpus/export.js';
-import { WEIGHT_TABLES } from '../corpus/schema.js';
+import { BASE_TABLES, WEIGHT_TABLES } from '../corpus/schema.js';
 import { fillWeightTables } from '../corpus/weights-sql.js';
 
 const SCRATCH_SCHEMA = 'weights_next';
@@ -15,6 +16,7 @@ const SWAP_ATTEMPTS = 5;
  * its own (daily) cadence because it is O(corpus).
  */
 export async function rebuildWeights(client: SqlClient): Promise<{ recordings: number }> {
+  await assertMigrated(client, BASE_TABLES);
   await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA} CASCADE`);
   await client.query(`CREATE SCHEMA IF NOT EXISTS ${SCRATCH_SCHEMA}`);
   const recordings = await withTransaction(client, async (tx) => {

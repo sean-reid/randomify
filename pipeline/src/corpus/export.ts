@@ -87,7 +87,7 @@ export interface CorpusData extends ServingRows {
  * database is brought up to date in place (CREATE TABLE IF NOT EXISTS never
  * alters an existing table). Keep these idempotent.
  */
-const SCHEMA_MIGRATIONS: { column: string; sql: string }[] = [
+const SCHEMA_MIGRATIONS: ColumnMigration[] = [
   {
     column: 'cover_art_url',
     sql: 'ALTER TABLE recording ADD COLUMN IF NOT EXISTS cover_art_url TEXT',
@@ -102,15 +102,25 @@ const SCHEMA_MIGRATIONS: { column: string; sql: string }[] = [
   },
 ];
 
+export interface ColumnMigration {
+  column: string;
+  sql: string;
+}
+
 /** Run only the migrations whose column is missing, so a current database never
  * takes an AccessExclusive lock; the lock wait is bounded. */
-async function applyMigrations(client: SqlClient): Promise<void> {
+export async function addMissingColumns(
+  client: SqlClient,
+  table: string,
+  migrations: readonly ColumnMigration[],
+): Promise<void> {
   const { rows } = await client.query(
     `SELECT column_name FROM information_schema.columns
-     WHERE table_name = 'recording' AND table_schema = current_schema()`,
+     WHERE table_name = $1 AND table_schema = current_schema()`,
+    [table],
   );
   const present = new Set(rows.map((r) => String(r.column_name)));
-  const missing = SCHEMA_MIGRATIONS.filter((m) => !present.has(m.column));
+  const missing = migrations.filter((m) => !present.has(m.column));
   if (missing.length === 0) return;
   await withTransaction(client, async (tx) => {
     await tx.query("SET LOCAL lock_timeout = '5s'");
@@ -124,14 +134,73 @@ async function applyMigrations(client: SqlClient): Promise<void> {
  * production (Neon), but PGlite has no pg_trgm, and the query is still correct
  * without the index (just a scan). So these are applied but tolerated to fail.
  */
-const OPTIONAL_INDEXES = [
-  'CREATE EXTENSION IF NOT EXISTS pg_trgm',
-  'CREATE INDEX IF NOT EXISTS artist_name_trgm ON artist USING gin (name gin_trgm_ops)',
-];
+const TRIGRAM_INDEX =
+  'CREATE INDEX IF NOT EXISTS artist_name_trgm ON artist USING gin (name gin_trgm_ops)';
+
+async function applyTrigramIndex(client: SqlClient): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT (SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm') AS installed,
+            (SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_trgm') AS available`,
+  );
+  if (Number(rows[0]?.available) === 0) return;
+  try {
+    if (Number(rows[0]?.installed) === 0) await client.query('CREATE EXTENSION pg_trgm');
+    await applyCreates(client, TRIGRAM_INDEX);
+  } catch {
+    // Not permitted to install the extension; the ILIKE search still works unindexed.
+  }
+}
+
+const CREATE_HEAD = /^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF NOT EXISTS\s+([^\s(]+)/i;
+const BARE_NAME = /^[a-z_][a-z0-9_]*$/;
+
+/** The relation a CREATE statement makes, or undefined for any other statement. */
+function createdRelation(statement: string): string | undefined {
+  if (!/^CREATE\b/i.test(statement)) return undefined;
+  const name = CREATE_HEAD.exec(statement)?.[1];
+  if (name === undefined) throw new Error(`cannot classify: ${statement.slice(0, 60)}`);
+  if (!BARE_NAME.test(name)) {
+    throw new Error(`relation names must be bare lowercase identifiers, got ${name}`);
+  }
+  return name;
+}
+
+/**
+ * Run a DDL script, skipping each CREATE TABLE / CREATE INDEX whose relation
+ * already exists: even an IF NOT EXISTS index build locks its table first, so
+ * a rerun could queue behind a long writer and block everyone behind it.
+ * Changing an existing index's definition needs a new name.
+ */
+export async function applyCreates(client: SqlClient, script: string): Promise<void> {
+  const statements = statementsOf(script);
+  const names = statements.flatMap((s) => createdRelation(s) ?? []);
+  const { rows } = await client.query(
+    `SELECT relname FROM pg_class
+     WHERE relnamespace = current_schema()::regnamespace AND relname = ANY($1)`,
+    [names],
+  );
+  const present = new Set(rows.map((r) => String(r.relname)));
+  for (const statement of statements) {
+    const name = createdRelation(statement);
+    if (name === undefined || !present.has(name)) await client.query(statement);
+  }
+}
+
+function semicolonInString(sql: string): boolean {
+  let inString = false;
+  for (const ch of sql) {
+    if (ch === "'") inString = !inString;
+    else if (ch === ';' && inString) return true;
+  }
+  return false;
+}
 
 /** Split a DDL script into statements for clients that reject multi-statement
- * queries. */
-function statementsOf(sql: string): string[] {
+ * queries. Refuses anything a split on semicolons could mis-cut. */
+export function statementsOf(sql: string): string[] {
+  if (/--|\/\*|\$\$|"/.test(sql) || semicolonInString(sql)) {
+    throw new Error('DDL scripts may not hold comments, double quotes, $$, or a ; inside a string');
+  }
   return sql
     .split(';')
     .map((s) => s.trim())
@@ -146,15 +215,9 @@ export async function applyWeightSchema(client: SqlClient): Promise<void> {
 
 /** Create the corpus tables if they do not exist, then apply column migrations. */
 export async function applySchema(client: SqlClient): Promise<void> {
-  for (const statement of statementsOf(SCHEMA_SQL)) await client.query(statement);
-  await applyMigrations(client);
-  for (const stmt of OPTIONAL_INDEXES) {
-    try {
-      await client.query(stmt);
-    } catch {
-      // pg_trgm not available (e.g. PGlite); the ILIKE search still works unindexed.
-    }
-  }
+  await applyCreates(client, SCHEMA_SQL);
+  await addMissingColumns(client, 'recording', SCHEMA_MIGRATIONS);
+  await applyTrigramIndex(client);
 }
 
 /** Bulk INSERT into a freshly-truncated table via array-bound `unnest`. */
@@ -173,7 +236,6 @@ function insertRows(
  * the commit; this is for full loads, not the daily weight rebuild.
  */
 export async function exportCorpus(client: SqlClient, data: CorpusData): Promise<void> {
-  await applySchema(client);
   await withTransaction(client, async (tx) => {
     await tx.query(`TRUNCATE ${CORPUS_TABLES.join(', ')}`);
 

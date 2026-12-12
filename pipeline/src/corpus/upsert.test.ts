@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import { upsertCorpus } from './upsert.js';
+import { migrate } from '../run/migrate-schema.js';
 import type { CorpusData, SqlClient } from './export.js';
 
 function client(db: PGlite): SqlClient {
@@ -35,6 +36,7 @@ function data(
 describe('upsertCorpus', () => {
   it('inserts without truncating and updates on conflict', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), data('https://deezer/v1'));
 
     // add a second recording's batch; the first must remain (no truncate)
@@ -86,6 +88,7 @@ describe('upsertCorpus', () => {
 
   it('leaves cover_thumb alone when a recording is upserted again', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await upsertCorpus(client(db), data('https://deezer/v1'));
     await db.query(`UPDATE recording SET cover_thumb = 'abc' WHERE id = 'r1'`);
     const changed = data('https://deezer/v1');
@@ -99,6 +102,7 @@ describe('upsertCorpus', () => {
 
   it('resets cover_thumb when the cover URL changes', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     const first = data('https://deezer/v1');
     first.recordings[0]!.coverArtUrl = 'https://cdn/old.jpg';
     await upsertCorpus(client(db), first);

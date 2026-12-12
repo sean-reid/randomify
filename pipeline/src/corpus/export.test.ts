@@ -1,6 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
-import { applySchema, exportCorpus, type CorpusData } from './export.js';
+import {
+  applyCreates,
+  applySchema,
+  exportCorpus,
+  statementsOf,
+  type CorpusData,
+} from './export.js';
 import { buildWeights, type StreamableRecording } from './weights.js';
 import { buildFacetCatalog, buildSampleRows } from './sample.js';
 
@@ -75,6 +81,7 @@ function sampleData(): CorpusData {
 describe('exportCorpus against PGlite', () => {
   it('creates the schema and loads every table', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
 
     const count = async (table: string): Promise<number> => {
@@ -119,6 +126,7 @@ describe('exportCorpus against PGlite', () => {
 
   it('keeps facet_value cum_weight monotonic in the database', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
     const res = await db.query<{ cum_weight: number }>(
       `SELECT cum_weight FROM facet_value WHERE facet_type = 'genre' ORDER BY cum_weight`,
@@ -129,6 +137,7 @@ describe('exportCorpus against PGlite', () => {
 
   it('atomically replaces the corpus on a re-run', async () => {
     const db = new PGlite();
+    await applySchema(db);
     await exportCorpus(db, sampleData());
     await exportCorpus(db, sampleData());
     const res = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM recording`);
@@ -172,3 +181,54 @@ async function thumbColumn(db: PGlite): Promise<number> {
   );
   return res.rows[0]!.n;
 }
+
+describe('applyCreates', () => {
+  const rejects = (script: string) => applyCreates(new PGlite(), script);
+
+  it.each([
+    ['a schema-qualified name', 'CREATE TABLE IF NOT EXISTS public.t (id TEXT)'],
+    ['a quoted name', 'CREATE TABLE IF NOT EXISTS "t" (id TEXT)'],
+    ['a mixed-case name', 'CREATE TABLE IF NOT EXISTS Things (id TEXT)'],
+  ])('refuses %s', async (_label, script) => {
+    await expect(rejects(script)).rejects.toThrow(/bare lowercase|double quotes/);
+  });
+
+  it('refuses a CREATE it cannot classify', async () => {
+    await expect(rejects('CREATE TABLE t (id TEXT)')).rejects.toThrow('cannot classify');
+    await expect(rejects('CREATE VIEW v AS SELECT 1')).rejects.toThrow('cannot classify');
+  });
+
+  it('skips a relation that exists and creates one that does not', async () => {
+    const db = new PGlite();
+    await applyCreates(db, 'CREATE TABLE IF NOT EXISTS t (id TEXT)');
+    const seen: string[] = [];
+    await applyCreates(
+      {
+        query: (sql, params) => {
+          seen.push(sql);
+          return db.query(sql, params);
+        },
+      },
+      'CREATE TABLE IF NOT EXISTS t (id TEXT); CREATE TABLE IF NOT EXISTS u (id TEXT)',
+    );
+    expect(seen.filter((q) => /^CREATE/i.test(q))).toEqual([
+      'CREATE TABLE IF NOT EXISTS u (id TEXT)',
+    ]);
+  });
+});
+
+describe('statementsOf', () => {
+  it.each([
+    ['a line comment', 'CREATE TABLE IF NOT EXISTS t (id TEXT); -- note\nSELECT 1'],
+    ['a block comment', 'SELECT 1; /* note */ SELECT 2'],
+    ['dollar quoting', 'DO $$ BEGIN PERFORM 1; END $$'],
+    ['a double-quoted name', 'SELECT 1 AS "a;b"'],
+    ['a semicolon inside a string', "SELECT 'a;b'"],
+  ])('refuses %s', (_label, script) => {
+    expect(() => statementsOf(script)).toThrow(/may not hold/);
+  });
+
+  it('splits a plain script and keeps an ordinary string literal', () => {
+    expect(statementsOf("SELECT 'x'; SELECT 2;")).toEqual(["SELECT 'x'", 'SELECT 2']);
+  });
+});

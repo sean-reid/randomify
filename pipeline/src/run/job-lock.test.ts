@@ -222,4 +222,61 @@ describe('withJobLock', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(onLost).not.toHaveBeenCalled();
   });
+
+  describe('waiting for a held lock', () => {
+    function lockOwnedByFirstSession() {
+      const state: { owner: number | undefined; polls: number } = { owner: undefined, polls: 0 };
+      const reply = (conn: number, sql: string) => {
+        if (!sql.includes('pg_try_advisory_lock')) return 'ok' as const;
+        if (state.owner === undefined || state.owner === conn) {
+          state.owner = conn;
+          return locked(true);
+        }
+        state.polls++;
+        return locked(false);
+      };
+      return { state, reply };
+    }
+
+    it('runs a second holder after the first finishes, never together', async () => {
+      const { state, reply } = lockOwnedByFirstSession();
+      server = await startFakeServer(reply);
+      const events: string[] = [];
+
+      const first = withJobLock(server.url, 'migrate', async () => {
+        events.push('first start');
+        await vi.waitFor(() => expect(state.polls).toBeGreaterThanOrEqual(2));
+        events.push('first end');
+      }).then(() => {
+        state.owner = undefined;
+      });
+      await vi.waitFor(() => expect(state.owner).toBeDefined());
+      const second = withJobLock(
+        server.url,
+        'migrate',
+        async () => {
+          events.push('second start');
+        },
+        { waitMillis: 5_000, pollMillis: 10 },
+      );
+
+      await expect(second).resolves.toBe(true);
+      await first;
+      expect(events).toEqual(['first start', 'first end', 'second start']);
+    });
+
+    it('throws without running the body when the wait runs out', async () => {
+      const { state, reply } = lockOwnedByFirstSession();
+      server = await startFakeServer(reply);
+      state.owner = 99;
+      const body = vi.fn(async () => {});
+
+      await expect(
+        withJobLock(server.url, 'migrate', body, { waitMillis: 50, pollMillis: 10 }),
+      ).rejects.toThrow('still locked');
+      expect(body).not.toHaveBeenCalled();
+      expect(state.polls).toBeGreaterThan(1);
+      await vi.waitFor(() => expect(server!.open).toBe(0));
+    });
+  });
 });

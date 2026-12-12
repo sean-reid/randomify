@@ -3,6 +3,7 @@ import {
   buildFacetCatalog,
   buildSampleRows,
   buildWeights,
+  applySchema,
   exportCorpus,
   type CorpusData,
   type StreamableRecording,
@@ -142,6 +143,7 @@ function corpusData(seeds: Seed[] = SEEDS): CorpusData {
 /** Build a provider over the given seeds in a fresh in-memory database. */
 async function providerFor(seeds: Seed[]): Promise<PostgresCorpusProvider> {
   const db = new PGlite();
+  await applySchema(db);
   await exportCorpus(db, corpusData(seeds));
   return new PostgresCorpusProvider({ query: (sql, params) => db.query(sql, params) });
 }
@@ -149,6 +151,7 @@ async function providerFor(seeds: Seed[]): Promise<PostgresCorpusProvider> {
 /** A solo-recording provider whose cover_thumb column is set to `thumb`. */
 async function providerWithThumb(thumb: string): Promise<PostgresCorpusProvider> {
   const db = new PGlite();
+  await applySchema(db);
   await exportCorpus(db, corpusData([SEEDS[0]!]));
   await db.query('UPDATE recording SET cover_thumb = $1 WHERE id = $2', [thumb, SEEDS[0]!.id]);
   return new PostgresCorpusProvider({ query: (sql, params) => db.query(sql, params) });
@@ -174,6 +177,7 @@ describe('PostgresCorpusProvider', () => {
   beforeAll(async () => {
     const db = new PGlite();
     const client: SqlClient = { query: (sql, params) => db.query(sql, params) };
+    await applySchema(db);
     await exportCorpus(db, corpusData());
     provider = new PostgresCorpusProvider(client);
   });
@@ -184,6 +188,7 @@ describe('PostgresCorpusProvider', () => {
 
   it('ping rejects when the corpus is empty', async () => {
     const empty = new PGlite();
+    await applySchema(empty);
     await exportCorpus(empty, { ...corpusData(), recordings: [], links: [] });
     const emptyProvider = new PostgresCorpusProvider({
       query: (sql, params) => empty.query(sql, params),

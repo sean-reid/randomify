@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { BinaryFetchLike, BinaryResponse } from '../resolvers/http.js';
 import { ensureCoverThumbIndex, fillCoverThumbs, thumbUrlFor } from './cover-thumbs.js';
 import { buildWeights } from './weights.js';
-import { exportCorpus, type CorpusData, type CorpusRecording } from './export.js';
+import { recordSchemaVersion } from './schema-version.js';
+import { applySchema, exportCorpus, type CorpusData, type CorpusRecording } from './export.js';
 
 const MD5 = 'a'.repeat(32);
 const cover = (n: number | string): string =>
@@ -38,6 +39,8 @@ async function corpus(recordings: CorpusRecording[]): Promise<PGlite> {
     sampleRecordings: [],
     facetCatalog: [],
   };
+  await applySchema(db);
+  await recordSchemaVersion(db);
   await exportCorpus(db, data);
   return db;
 }

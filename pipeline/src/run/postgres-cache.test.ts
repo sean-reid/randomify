@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
-import { PostgresResolutionCache } from './postgres-cache.js';
+import { applyCacheSchema, PostgresResolutionCache } from './postgres-cache.js';
 import type { SqlClient } from '../corpus/export.js';
 import type { Resolution } from '../resolvers/types.js';
 
@@ -20,7 +20,7 @@ describe('PostgresResolutionCache', () => {
   it('buffers a set in memory and returns it via get', async () => {
     const db = new PGlite();
     const cache = new PostgresResolutionCache(client(db));
-    await cache.init();
+    await applyCacheSchema(client(db));
     expect(await cache.get('GBAYE6700477', 'deezer')).toBeUndefined();
     await cache.set('GBAYE6700477', 'deezer', resolution);
     expect(await cache.get('GBAYE6700477', 'deezer')).toEqual(resolution);
@@ -29,7 +29,7 @@ describe('PostgresResolutionCache', () => {
   it('persists on flush and reloads via preload in a fresh instance', async () => {
     const db = new PGlite();
     const writer = new PostgresResolutionCache(client(db));
-    await writer.init();
+    await applyCacheSchema(client(db));
     await writer.set('X', 'spotify', { ...resolution, platform: 'spotify' });
 
     // A fresh instance sees nothing until the writer flushes and it preloads.
@@ -43,7 +43,7 @@ describe('PostgresResolutionCache', () => {
   it('upserts on a repeat key', async () => {
     const db = new PGlite();
     const cache = new PostgresResolutionCache(client(db));
-    await cache.init();
+    await applyCacheSchema(client(db));
     await cache.set('X', 'deezer', resolution);
     await cache.flush();
     await cache.set('X', 'deezer', { ...resolution, url: 'https://www.deezer.com/track/999' });

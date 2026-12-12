@@ -12,6 +12,7 @@ import {
 } from './export.js';
 import { buildDerivedTables, decadeOf } from './sample.js';
 import { upsertCorpus } from './upsert.js';
+import { migrate } from '../run/migrate-schema.js';
 import { buildWeights, type StreamableRecording } from './weights.js';
 import { rebuildWeights } from '../run/rebuild-weights.js';
 
@@ -79,6 +80,7 @@ describe.each([1, 2, 3])(
       ).rows;
 
     beforeAll(async () => {
+      await migrate(client);
       await upsertCorpus(client, corpus);
       await rebuildWeights(client);
 

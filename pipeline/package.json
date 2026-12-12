@@ -19,6 +19,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.build.json && vitest run",
     "plan": "node dist/main.js",
+    "migrate": "node dist/run/migrate.js",
     "load:musicbrainz": "node dist/run/load-musicbrainz.js",
     "resolve": "node dist/run/resolve.js",
     "rebuild-weights": "node dist/run/weights-cli.js",

@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillCoverThumbs } from '../corpus/cover-thumbs.js';
+import { SCHEMA_VERSION } from '../corpus/schema-version.js';
 import {
   BodyTooLargeError,
   MAX_JSON_BYTES,
@@ -265,6 +266,11 @@ describe('fillCoverThumbs against a real server', () => {
     let served = false;
     const client = {
       query: (sql: string, params?: unknown[]) => {
+        if (sql.includes('to_regclass(t)')) return Promise.resolve({ rows: [] });
+        if (sql.includes("to_regclass('")) return Promise.resolve({ rows: [{ present: true }] });
+        if (sql.includes('FROM schema_version')) {
+          return Promise.resolve({ rows: [{ version: SCHEMA_VERSION }] });
+        }
         if (sql.includes('SELECT id')) {
           const rows = served ? [] : [{ id: 'r1', cover_art_url: COVER }];
           served = true;

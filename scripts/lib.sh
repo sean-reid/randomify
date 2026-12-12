@@ -82,6 +82,20 @@ notify() {
   osascript -e "display notification \"$message\" with title \"$title\"" >/dev/null 2>&1 || true
 }
 
+# migrate_schema [needs-index] - apply the corpus schema before a job; the jobs
+# themselves never run DDL. Call after the pipeline build, with DATABASE_URL
+# loaded. Exit 3 means the schema is applied and only the cover-thumb index
+# failed, which only a caller passing needs-index treats as fatal.
+migrate_schema() {
+  local code=0
+  DATABASE_URL="$DATABASE_URL" pnpm --dir "$RANDOMIFY_REPO/pipeline" run migrate || code=$?
+  if [ "$code" -eq 3 ] && [ "${1:-}" != needs-index ]; then
+    echo "warning: cover-thumb index build failed; continuing" >&2
+    return 0
+  fi
+  return "$code"
+}
+
 # Lock dir for the running job; released (with any job_cleanup) on exit.
 _LOCKDIR=""
 

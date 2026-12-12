@@ -1,6 +1,11 @@
 import type { LinkKind, PlatformId } from '@randomify/shared';
 import { bulkUpsert } from '../corpus/bulk.js';
-import type { SqlClient } from '../corpus/export.js';
+import {
+  addMissingColumns,
+  applyCreates,
+  type ColumnMigration,
+  type SqlClient,
+} from '../corpus/export.js';
 import type { Resolution } from '../resolvers/types.js';
 import type { ResolutionCache } from './resolve-batch.js';
 
@@ -30,13 +35,25 @@ CREATE TABLE IF NOT EXISTS resolution_cache (
 `;
 
 // Bring forward a cache created before preview/cover/year were stored.
-const CACHE_MIGRATIONS = [
-  'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS preview_url TEXT',
-  'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS cover_art_url TEXT',
-  'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS year INTEGER',
+const CACHE_MIGRATIONS: ColumnMigration[] = [
+  {
+    column: 'preview_url',
+    sql: 'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS preview_url TEXT',
+  },
+  {
+    column: 'cover_art_url',
+    sql: 'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS cover_art_url TEXT',
+  },
+  { column: 'year', sql: 'ALTER TABLE resolution_cache ADD COLUMN IF NOT EXISTS year INTEGER' },
 ];
 
 const PRELOAD_CHUNK = 5000;
+
+/** Create the cache table if it does not exist, then apply column migrations. */
+export async function applyCacheSchema(client: SqlClient): Promise<void> {
+  await applyCreates(client, CACHE_SCHEMA);
+  await addMissingColumns(client, 'resolution_cache', CACHE_MIGRATIONS);
+}
 
 export class PostgresResolutionCache implements ResolutionCache {
   private readonly loaded = new Map<string, Resolution>();
@@ -49,12 +66,6 @@ export class PostgresResolutionCache implements ResolutionCache {
 
   private key(isrc: string, platform: PlatformId): string {
     return `${isrc} ${platform}`;
-  }
-
-  /** Create the cache table if it does not exist. Call once before use. */
-  async init(): Promise<void> {
-    await this.client.query(CACHE_SCHEMA);
-    for (const migration of CACHE_MIGRATIONS) await this.client.query(migration);
   }
 
   /** Load cached resolutions for the given ISRCs into memory, in chunks. */

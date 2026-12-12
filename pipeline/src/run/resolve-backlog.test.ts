@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
+import { migrate } from './migrate-schema.js';
 import { populateBacklog } from './backlog.js';
 import { resolveBacklog } from './resolve-backlog.js';
 import { InMemoryResolutionCache } from './resolve-batch.js';
@@ -53,6 +54,7 @@ async function count(db: PGlite, table: string): Promise<number> {
 describe('resolveBacklog', () => {
   it('resolves a chunk, upserts streamable recordings, and marks the backlog', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await populateBacklog(client(db), [
       rec('a', 'art1', 'AAA'),
       rec('b', 'art2', null),
@@ -78,6 +80,7 @@ describe('resolveBacklog', () => {
 
   it('processes the backlog in priority-bounded chunks across runs', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await populateBacklog(
       client(db),
       Array.from({ length: 5 }, (_, i) => rec(`r${i}`, `art${i}`, `ISRC${i}`)),
@@ -95,6 +98,7 @@ describe('resolveBacklog', () => {
 
   it('checkpoints one chunk into sub-batches, marking each and reporting progress', async () => {
     const db = new PGlite();
+    await migrate(client(db));
     await populateBacklog(
       client(db),
       Array.from({ length: 5 }, (_, i) => rec(`c${i}`, `art${i}`, `ISRC${i}`)),

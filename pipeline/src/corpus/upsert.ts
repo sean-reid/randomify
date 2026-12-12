@@ -1,5 +1,5 @@
 import { bulkUpsert, toPgArray } from './bulk.js';
-import { applySchema, type ServingRows, type SqlClient } from './export.js';
+import type { ServingRows, SqlClient } from './export.js';
 
 /**
  * Incrementally upsert a batch of newly-resolved recordings into the serving
@@ -8,8 +8,6 @@ import { applySchema, type ServingRows, type SqlClient } from './export.js';
  * not touched here; they are recomputed by the separate weight-rebuild job.
  */
 export async function upsertCorpus(client: SqlClient, data: ServingRows): Promise<void> {
-  await applySchema(client);
-
   await bulkUpsert(
     client,
     'artist',

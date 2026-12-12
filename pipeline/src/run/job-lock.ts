@@ -11,6 +11,7 @@ export const JOB_LOCK_IDS = {
   resolve: 2,
   weights: 3,
   thumbs: 4,
+  migrate: 5,
 } as const;
 
 export type JobName = keyof typeof JOB_LOCK_IDS;
@@ -19,6 +20,10 @@ export type JobName = keyof typeof JOB_LOCK_IDS;
 export const EXIT_LOCK_LOST = 75;
 
 export interface JobLockOptions {
+  /** Wait up to this many ms for a held lock instead of skipping, then throw (default: do not wait). */
+  waitMillis?: number;
+  /** Gap between attempts while waiting (default 5s). */
+  pollMillis?: number;
   /** Give up on opening the lock connection after this many ms (default 30s). */
   connectionTimeoutMillis?: number;
   /** Waits before each retry of a lock connection that failed to open. */
@@ -69,6 +74,22 @@ function connectLockClient(connectionString: string, options: JobLockOptions): P
   );
 }
 
+/** Try for the lock, polling until `waitMillis` runs out when waiting is enabled. */
+async function acquire(client: Client, job: JobName, options: JobLockOptions): Promise<boolean> {
+  const deadline = Date.now() + (options.waitMillis ?? 0);
+  for (;;) {
+    const { rows } = await client.query<{ locked: boolean }>(
+      `SELECT pg_try_advisory_lock(${LOCK_NAMESPACE}, ${JOB_LOCK_IDS[job]}) AS locked`,
+    );
+    if (rows[0]?.locked === true) return true;
+    if (options.waitMillis === undefined) return false;
+    if (Date.now() >= deadline) {
+      throw new Error(`${job}: still locked by another run after ${options.waitMillis}ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, options.pollMillis ?? 5_000));
+  }
+}
+
 /**
  * Run `body` only while holding this job's Postgres advisory lock, so two runs
  * of one job never overlap, even from different hosts. Returns false without
@@ -96,10 +117,7 @@ export async function withJobLock(
 
   let heartbeat: NodeJS.Timeout | undefined;
   try {
-    const { rows } = await client.query<{ locked: boolean }>(
-      `SELECT pg_try_advisory_lock(${LOCK_NAMESPACE}, ${JOB_LOCK_IDS[job]}) AS locked`,
-    );
-    if (rows[0]?.locked !== true) {
+    if (!(await acquire(client, job, options))) {
       console.warn(`${job}: another run holds the job lock; skipping`);
       return false;
     }

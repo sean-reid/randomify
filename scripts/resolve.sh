@@ -12,6 +12,7 @@ load_env "$ENV"
 
 job() {
   pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
+  migrate_schema
   # HEALTHCHECK_URL (set by run_job) is forwarded so the resolver can emit a
   # per-checkpoint liveness ping during a long drain.
   LIMIT="${RESOLVE_LIMIT:-1000}" \

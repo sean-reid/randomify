@@ -190,6 +190,33 @@ describe('createLoadClient', () => {
   });
 });
 
+describe('lockTimeoutMillis', () => {
+  it('reaches the server as a startup option', async () => {
+    server = await startFakeServer(() => 'ok');
+    const client = createLoadClient(server.url, { lockTimeoutMillis: 5_000 });
+    await client.query('SELECT 1');
+    await client.close();
+    expect(server.startups[0]?.options).toBe('-c lock_timeout=5000');
+  });
+
+  it('is appended to options already in the connection string', async () => {
+    server = await startFakeServer(() => 'ok');
+    const url = `${server.url}?options=${encodeURIComponent('-c statement_timeout=9000')}`;
+    const client = createLoadClient(url, { lockTimeoutMillis: 5_000 });
+    await client.query('SELECT 1');
+    await client.close();
+    expect(server.startups[0]?.options).toBe('-c statement_timeout=9000 -c lock_timeout=5000');
+  });
+
+  it('sends no options when unset', async () => {
+    server = await startFakeServer(() => 'ok');
+    const client = createLoadClient(server.url);
+    await client.query('SELECT 1');
+    await client.close();
+    expect(server.startups[0]?.options).toBeUndefined();
+  });
+});
+
 describe('directUrl', () => {
   it('points a Neon pooler string at the direct endpoint', () => {
     expect(

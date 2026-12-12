@@ -21,6 +21,8 @@ export interface FakeServer {
   readonly open: number;
   /** Simple-protocol statements received, tagged with the connection index. */
   queries: { conn: number; sql: string }[];
+  /** Startup parameters (user, database, options, ...) sent by each connection, in order. */
+  startups: Record<string, string>[];
   /** Send a TCP reset on every open connection. */
   resetAll(): void;
   close(): Promise<void>;
@@ -78,6 +80,7 @@ export async function startFakeServer(
       return sockets.size;
     },
     queries: [],
+    startups: [],
     resetAll: () => {
       for (const s of sockets) s.resetAndDestroy();
     },
@@ -102,6 +105,13 @@ export async function startFakeServer(
           if (buffer.length < 4) return;
           const len = buffer.readInt32BE(0);
           if (buffer.length < len) return;
+          const fields = buffer
+            .subarray(8, len - 1)
+            .toString()
+            .split('\0');
+          const params: Record<string, string> = {};
+          for (let i = 0; i + 1 < fields.length; i += 2) params[fields[i]!] = fields[i + 1]!;
+          state.startups.push(params);
           buffer = buffer.subarray(len);
           started = true;
           if (!silent) socket.write(Buffer.concat([authOk, readyForQuery]));

@@ -1,6 +1,7 @@
 import { extractMusicBrainz } from '../ingest/musicbrainz.js';
 import { createLoadClient } from './db.js';
 import { runPipeline } from './pipeline.js';
+import { migrate } from './migrate-schema.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
 
 /**
@@ -27,7 +28,7 @@ try {
     ? Number(process.env.MB_EXTRACT_LIMIT)
     : undefined;
   const cache = new PostgresResolutionCache(client);
-  await cache.init();
+  await migrate(client);
   const summary = await runPipeline({
     ingestDir: dumpDir,
     ingestor: extractMusicBrainz,
