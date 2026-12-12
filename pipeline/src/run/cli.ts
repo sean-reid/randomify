@@ -1,9 +1,12 @@
-/** Run a CLI body, printing a failure's message instead of a stack and exiting 1. */
+import { ConfigError } from './env.js';
+
+/** Run a CLI body and exit 1 on failure: the message for a config error, the stack for anything else. */
 export async function runCli(main: () => Promise<void>): Promise<void> {
   try {
     await main();
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    if (error instanceof ConfigError) console.error(error.message);
+    else console.error(error instanceof Error ? (error.stack ?? error.message) : String(error));
     process.exit(1);
   }
 }
