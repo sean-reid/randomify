@@ -1,7 +1,9 @@
 import { format } from 'node:util';
+import { directUrl } from './db.js';
 import type { Env } from './env.js';
 
-const MIN_SECRET_LENGTH = 3;
+const MIN_PLAIN_LENGTH = 3;
+const MIN_BOUNDED_LENGTH = 2;
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
 function decoded(value: string): string {
@@ -12,40 +14,60 @@ function decoded(value: string): string {
   }
 }
 
+export interface Secrets {
+  /** Replaced wherever they appear. */
+  plain: string[];
+  /** Short, common-looking parts such as a user or host, replaced only as whole words. */
+  bounded: string[];
+}
+
 /** Every string in the job's environment that must never reach a log line or a notification. */
-export function secretsFrom(env: Env): string[] {
-  const found = new Set<string>();
-  const add = (value: string | undefined): void => {
-    if (value && value.length >= MIN_SECRET_LENGTH) found.add(value);
+export function secretsFrom(env: Env): Secrets {
+  const plain = new Set<string>();
+  const bounded = new Set<string>();
+  const add = (into: Set<string>, min: number, value: string | undefined): void => {
+    if (value && value.length >= min) into.add(value);
   };
-  const addUrl = (raw: string | undefined, parts: boolean): void => {
-    if (!raw) return;
-    add(raw);
+  const addDatabaseUrl = (raw: string): void => {
+    add(plain, MIN_PLAIN_LENGTH, raw);
     let url: URL;
     try {
       url = new URL(raw);
     } catch {
       return;
     }
-    if (!parts) return;
-    for (const part of [url.password, url.username]) {
-      add(part);
-      add(decoded(part));
-      add(encodeURIComponent(decoded(part)));
-    }
-    add(url.hostname);
-    add(url.host);
+    add(plain, MIN_PLAIN_LENGTH, url.password);
+    add(plain, MIN_PLAIN_LENGTH, decoded(url.password));
+    add(plain, MIN_PLAIN_LENGTH, encodeURIComponent(decoded(url.password)));
+    for (const user of [url.username, decoded(url.username)])
+      add(bounded, MIN_BOUNDED_LENGTH, user);
+    add(bounded, MIN_BOUNDED_LENGTH, url.hostname);
+    add(bounded, MIN_BOUNDED_LENGTH, url.host);
   };
-  addUrl(env.DATABASE_URL, true);
-  addUrl(env.HEALTHCHECK_URL, false);
-  add(env.NTFY_TOPIC);
-  if (env.NTFY_TOPIC) add(encodeURIComponent(env.NTFY_TOPIC));
-  return [...found].sort((a, b) => b.length - a.length);
+  if (env.DATABASE_URL) {
+    addDatabaseUrl(env.DATABASE_URL);
+    addDatabaseUrl(directUrl(env.DATABASE_URL));
+  }
+  add(plain, MIN_PLAIN_LENGTH, env.HEALTHCHECK_URL);
+  add(plain, MIN_PLAIN_LENGTH, env.NTFY_TOPIC);
+  if (env.NTFY_TOPIC) add(plain, MIN_PLAIN_LENGTH, encodeURIComponent(env.NTFY_TOPIC));
+  const longestFirst = (a: string, b: string): number => b.length - a.length;
+  return { plain: [...plain].sort(longestFirst), bounded: [...bounded].sort(longestFirst) };
 }
 
-export function redactText(text: string, secrets: readonly string[]): string {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function redactText(text: string, secrets: Secrets): string {
   let out = text;
-  for (const secret of secrets) out = out.replaceAll(secret, '[redacted]');
+  for (const secret of secrets.plain) out = out.replaceAll(secret, '[redacted]');
+  for (const secret of secrets.bounded) {
+    out = out.replace(
+      new RegExp(`(?<![\\w-])${escapeRegExp(secret)}(?![\\w-])`, 'g'),
+      '[redacted]',
+    );
+  }
   return out;
 }
 

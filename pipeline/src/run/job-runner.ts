@@ -75,9 +75,18 @@ export async function runJob(
 ): Promise<ExitCode> {
   resetHalt();
   const restoreConsole = installRedaction(env);
+  // Node's own crash output would print the message unredacted.
+  const onCrash = (error: unknown): void => {
+    console.error(`${name}: crashed: ${describe(error)}`);
+    process.exit(EXIT_CODES.failure);
+  };
+  process.on('uncaughtException', onCrash);
+  process.on('unhandledRejection', onCrash);
   try {
     return await runJobRedacted(name, env, jobs);
   } finally {
+    process.off('uncaughtException', onCrash);
+    process.off('unhandledRejection', onCrash);
     restoreConsole();
   }
 }
@@ -89,14 +98,15 @@ async function runJobRedacted(
 ): Promise<ExitCode> {
   const startedAt = performance.now();
   const summarize = (ending: Ending): ExitCode => {
-    console.log(
-      JSON.stringify({
+    // Written past the redactor: it holds no secret, and a short user name must not rewrite its keys.
+    process.stdout.write(
+      `${JSON.stringify({
         job: name ?? null,
         outcome: ending.outcome,
         exitCode: ending.code,
         durationSeconds: Number(((performance.now() - startedAt) / 1000).toFixed(1)),
         peakRssMb: Number((process.resourceUsage().maxRSS / 1024).toFixed(1)),
-      }),
+      })}\n`,
     );
     return ending.code;
   };

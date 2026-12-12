@@ -113,19 +113,14 @@ function runJob(
     child.stdout.on('data', (c: Buffer) => (stdout += c.toString()));
     child.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
     child.on('error', reject);
-    child.on('close', (code, signal) => {
+    child.on('close', (code) => {
+      let summary: Record<string, unknown> = {};
       try {
-        const last = stdout.trim().split('\n').at(-1) ?? '';
-        resolve({
-          code,
-          stdout,
-          stderr,
-          summary: JSON.parse(last) as Record<string, unknown>,
-          elapsedMs: Date.now() - began,
-        });
+        summary = JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as Record<string, unknown>;
       } catch {
-        reject(new Error(`no summary line (code ${code}, signal ${signal}): ${stderr}`));
+        // A crash prints no summary line.
       }
+      resolve({ code, stdout, stderr, summary, elapsedMs: Date.now() - began });
     });
     onStarted?.((signal) => child.kill(signal));
   });
@@ -259,29 +254,35 @@ describe('job entrypoint', () => {
       syntax: throwing(new Error('syntax error')),
     };
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
     await expect(runJobInProcess('reset', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
     await expect(runJobInProcess('held', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
     await expect(runJobInProcess('syntax', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
   });
 
-  it('keeps every secret out of stdout, stderr and the ntfy push', async () => {
+  async function runLeaking(mode: string) {
     const secrets = [
-      'postgres://us3r:p%40ssw0rd%21@db-host.internal:5432/app',
+      'postgres://us3r:p%40ssw0rd%21@db-host-pooler.internal:5432/app',
       'p@ssw0rd!',
       'p%40ssw0rd%21',
       'us3r',
+      'db-host-pooler.internal',
       'db-host.internal',
       `${httpBase}/hc`,
       TOPIC,
     ];
     const run = await runJob(
-      [],
+      [mode],
       { DATABASE_URL: secrets[0]! },
       undefined,
       fileURLToPath(new URL('../testing/leaking-job.mjs', import.meta.url)),
     );
+    return { run, secrets };
+  }
+
+  it('keeps every secret out of stdout, stderr and the ntfy push', async () => {
+    const { run, secrets } = await runLeaking('throw');
 
     expect(run.code).toBe(EXIT_CODES.failure);
     const push = hits.find((h) => h.path === `/${TOPIC}`);
@@ -292,6 +293,25 @@ describe('job entrypoint', () => {
       expect(push?.body).not.toContain(secret);
     }
     expect(run.stderr).toContain('[redacted]');
+  });
+
+  it("keeps the secrets out of Node's own crash output on an unhandled rejection", async () => {
+    const { run, secrets } = await runLeaking('unhandled');
+
+    expect(run.code).toBe(EXIT_CODES.failure);
+    expect(run.stderr).toContain('crashed');
+    for (const secret of secrets) {
+      expect(run.stdout).not.toContain(secret);
+      expect(run.stderr).not.toContain(secret);
+    }
+  });
+
+  it('keeps the summary keys intact when the database user is a short word like job', async () => {
+    const DATABASE_URL = (await startPg(happy)).replace('user:', 'job:');
+    const run = await runJob(['weights'], { DATABASE_URL });
+
+    expect(run.stdout).toContain('"job":"weights"');
+    expect(run.summary).toMatchObject({ job: 'weights', outcome: 'done' });
   });
 
   describe('with a healthcheck host that never answers', () => {

@@ -12,17 +12,18 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('redaction', () => {
   it('collects the URL, both password forms, the user, the host, the ping URL and the topic', () => {
-    const secrets = secretsFrom(env);
+    const { plain, bounded } = secretsFrom(env);
     for (const expected of [
       env.DATABASE_URL,
       'p@ssw0rd!',
       'p%40ssw0rd%21',
-      'us3r',
-      'ep-cool-1.eu-west-2.aws.neon.tech',
       env.HEALTHCHECK_URL,
       env.NTFY_TOPIC,
     ]) {
-      expect(secrets).toContain(expected);
+      expect(plain).toContain(expected);
+    }
+    for (const expected of ['us3r', 'ep-cool-1.eu-west-2.aws.neon.tech']) {
+      expect(bounded).toContain(expected);
     }
   });
 
@@ -46,5 +47,24 @@ describe('redaction', () => {
 
     expect(seen).toEqual(['pw [redacted] for [redacted]', 'p@ssw0rd!']);
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('redacts the direct host a pooler URL connects to', () => {
+    const pooled = {
+      DATABASE_URL: 'postgres://us3r:p4ssw0rd@ep-cool-1-pooler.eu-west-2.aws.neon.tech/app',
+    };
+    const line =
+      'connect ECONNREFUSED ep-cool-1.eu-west-2.aws.neon.tech:5432 via ep-cool-1-pooler.eu-west-2.aws.neon.tech';
+    expect(redactText(line, secretsFrom(pooled))).toBe(
+      'connect ECONNREFUSED [redacted]:5432 via [redacted]',
+    );
+  });
+
+  it('replaces a short user only as a whole word', () => {
+    const secrets = secretsFrom({ DATABASE_URL: 'postgres://app:p4ssw0rd@db.internal/app' });
+    expect(
+      redactText('apply the appendix: password authentication failed for user "app"', secrets),
+    ).toBe('apply the appendix: password authentication failed for user "[redacted]"');
+    expect(redactText('rapper app-db', secrets)).toBe('rapper app-db');
   });
 });
