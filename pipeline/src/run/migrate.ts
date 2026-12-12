@@ -1,9 +1,11 @@
 import { createLoadClient } from './db.js';
+import { withJobLock } from './job-lock.js';
 import { migrate } from './migrate-schema.js';
 
 /**
  * Apply the corpus, backlog, and cache schema plus the cover-thumb index.
- * Idempotent; run it as the table owner before the jobs, and after any release
+ * Idempotent and serialised: a concurrent run waits up to 30 minutes for the
+ * lock. Run it as the table owner before the jobs, and after any release
  * that changes the schema.
  *
  * DATABASE_URL  Postgres connection string for the corpus
@@ -14,10 +16,19 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
-const client = createLoadClient(databaseUrl);
-try {
-  await migrate(client);
-  console.log('schema is up to date');
-} finally {
-  await client.close();
-}
+const MAX_WAIT_MS = 30 * 60_000;
+
+await withJobLock(
+  databaseUrl,
+  'migrate',
+  async () => {
+    const client = createLoadClient(databaseUrl);
+    try {
+      await migrate(client);
+      console.log('schema is up to date');
+    } finally {
+      await client.close();
+    }
+  },
+  { waitMillis: MAX_WAIT_MS },
+);
