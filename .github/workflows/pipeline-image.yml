@@ -1,0 +1,65 @@
+name: Pipeline image
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'pipeline/**'
+      - 'packages/shared/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'turbo.json'
+      - 'tsconfig.base.json'
+      - '.dockerignore'
+      - '.github/workflows/pipeline-image.yml'
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build, smoke test, scan
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker build -f pipeline/Dockerfile -t randomify-pipeline:ci .
+
+      - name: Smoke test, job entrypoint
+        run: |
+          code=0
+          out=$(docker run --rm randomify-pipeline:ci dist/run/cover-thumbs-cli.js 2>&1) || code=$?
+          echo "$out"
+          test "$code" -eq 1
+          echo "$out" | grep -qx 'DATABASE_URL is required'
+
+      - name: Smoke test, native bindings
+        run: |
+          out=$(docker run --rm randomify-pipeline:ci --input-type=module -e "
+            const duckdb = await import('@duckdb/node-api');
+            const instance = await duckdb.DuckDBInstance.create(':memory:');
+            const reader = await (await instance.connect()).runAndReadAll('select 42 as v');
+            await import('pg');
+            await import('@randomify/shared');
+            console.log(process.arch, process.getuid(), reader.getRowObjects()[0].v);
+          ")
+          echo "$out"
+          test "$out" = 'arm64 65532 42'
+
+      - name: Scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: randomify-pipeline:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
