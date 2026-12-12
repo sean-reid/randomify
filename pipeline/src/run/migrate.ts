@@ -17,12 +17,13 @@ if (!databaseUrl) {
 }
 
 const MAX_WAIT_MS = 30 * 60_000;
+const LOCK_TIMEOUT_MS = 5_000;
 
 await withJobLock(
   databaseUrl,
   'migrate',
   async () => {
-    const client = createLoadClient(databaseUrl);
+    const client = createLoadClient(databaseUrl, { lockTimeoutMillis: LOCK_TIMEOUT_MS });
     try {
       await migrate(client);
       console.log('schema is up to date');

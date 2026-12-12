@@ -8,6 +8,8 @@ export interface LoadClient extends SqlClient {
 }
 
 export interface LoadClientOptions {
+  /** Fail any statement that waits this many ms for a lock, on every pooled connection. */
+  lockTimeoutMillis?: number;
   /** Max pooled connections (default 4). */
   max?: number;
   /**
@@ -62,6 +64,9 @@ export function createLoadClient(
     connectionString: directUrl(connectionString),
     enableChannelBinding: true,
     max: options.max ?? 4,
+    ...(options.lockTimeoutMillis != null
+      ? { options: `-c lock_timeout=${options.lockTimeoutMillis}` }
+      : {}),
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
     query_timeout: options.queryTimeoutMillis ?? 20 * 60_000,
     keepAlive: true,
