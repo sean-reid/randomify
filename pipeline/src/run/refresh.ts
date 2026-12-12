@@ -99,7 +99,7 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
         });
         result = { dump: core.dump, ...backlog };
       } finally {
-        await rm(scratch, { recursive: true, force: true });
+        await removeQuietly(scratch, { recursive: true });
       }
     },
     opts.onLost ? { onLost: opts.onLost } : {},
@@ -116,6 +116,17 @@ async function extractAndDrop(
   try {
     await extractDump({ archive, outDir, required, ...(signal ? { signal } : {}) });
   } finally {
-    await rm(archive, { force: true });
+    await removeQuietly(archive);
+  }
+}
+
+/** Cleanup that logs its own failure, so it cannot replace the error that ended the run. */
+async function removeQuietly(path: string, opts: { recursive?: boolean } = {}): Promise<void> {
+  try {
+    await rm(path, { force: true, ...opts });
+  } catch (error) {
+    console.warn(
+      `could not remove ${path}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
