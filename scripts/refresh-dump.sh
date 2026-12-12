@@ -36,6 +36,7 @@ job() {
       members+=("mbdump/$t")
     done
     tar xjf "$archive" -C "$SCRATCH" --no-same-owner "${members[@]}"
+    [[ -d "$SCRATCH/mbdump" && ! -L "$SCRATCH/mbdump" ]] || { echo "mbdump is not a plain directory" >&2; return 1; }
     for t in "$@"; do
       f="$SCRATCH/mbdump/$t"
       [[ -f "$f" && ! -L "$f" ]] || { echo "extracted $t is not a regular file" >&2; return 1; }
