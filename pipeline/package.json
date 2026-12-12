@@ -17,17 +17,19 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "tsc -p tsconfig.build.json && vitest run",
     "plan": "node dist/main.js",
     "load:musicbrainz": "node dist/run/load-musicbrainz.js",
     "resolve": "node dist/run/resolve.js",
     "rebuild-weights": "node dist/run/weights-cli.js",
     "cover-thumbs": "node dist/run/cover-thumbs-cli.js",
-    "refresh-backlog": "node dist/run/refresh-backlog.js"
+    "refresh-backlog": "node dist/run/refresh-backlog.js",
+    "fetch-dump": "node dist/run/fetch-dump-cli.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.4-r.1",
     "@randomify/shared": "workspace:*",
+    "openpgp": "6.3.3",
     "pg": "^8.23.1"
   },
   "devDependencies": {

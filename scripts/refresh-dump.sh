@@ -28,24 +28,33 @@ job() {
   rm -rf "$SCRATCH"
   mkdir -p "$SCRATCH"
 
-  local latest base members=() t
-  latest="$(curl -fsSL https://data.metabrainz.org/pub/musicbrainz/data/fullexport/LATEST)"
-  base="https://data.metabrainz.org/pub/musicbrainz/data/fullexport/$latest"
+  extract_tables() {
+    local archive="$1" members=() t f
+    shift
+    for t in "$@"; do
+      [[ "$t" =~ ^[a-z_]+$ ]] || { echo "bad table name: $t" >&2; return 1; }
+      members+=("mbdump/$t")
+    done
+    tar xjf "$archive" -C "$SCRATCH" --no-same-owner "${members[@]}"
+    [[ -d "$SCRATCH/mbdump" && ! -L "$SCRATCH/mbdump" ]] || { echo "mbdump is not a plain directory" >&2; return 1; }
+    for t in "$@"; do
+      f="$SCRATCH/mbdump/$t"
+      [[ -f "$f" && ! -L "$f" ]] || { echo "extracted $t is not a regular file" >&2; return 1; }
+    done
+  }
 
-  # Core dump.
-  curl -fSL -o "$SCRATCH/mbdump.tar.bz2" "$base/mbdump.tar.bz2"
-  for t in "${TABLES[@]}"; do members+=("mbdump/$t"); done
-  tar xjf "$SCRATCH/mbdump.tar.bz2" -C "$SCRATCH" "${members[@]}"
+  # Verified download: SHA256SUMS is checked against the pinned MetaBrainz key,
+  # then each archive against SHA256SUMS. Any mismatch aborts before extraction.
+  pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
+  pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline fetch-dump "$SCRATCH"
+
+  extract_tables "$SCRATCH/mbdump.tar.bz2" "${TABLES[@]}"
   rm -f "$SCRATCH/mbdump.tar.bz2" # free the compressed dump immediately
 
   # Derived dump (year + genres).
-  curl -fSL -o "$SCRATCH/mbdump-derived.tar.bz2" "$base/mbdump-derived.tar.bz2"
-  members=()
-  for t in "${DERIVED_TABLES[@]}"; do members+=("mbdump/$t"); done
-  tar xjf "$SCRATCH/mbdump-derived.tar.bz2" -C "$SCRATCH" "${members[@]}"
+  extract_tables "$SCRATCH/mbdump-derived.tar.bz2" "${DERIVED_TABLES[@]}"
   rm -f "$SCRATCH/mbdump-derived.tar.bz2"
 
-  pnpm --dir "$RANDOMIFY_REPO" --filter @randomify/pipeline... build
   # Extracting the full MusicBrainz candidate set builds a large in-memory array
   # (prioritize needs the whole set at once), which overran Node's ~4GB default
   # heap and aborted (SIGABRT / OOM) as the dump grew. This box has 36GB, so give
