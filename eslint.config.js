@@ -27,4 +27,8 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['infra/**/*.mjs'],
+    languageOptions: { globals: { console: 'readonly', process: 'readonly' } },
+  },
 );
