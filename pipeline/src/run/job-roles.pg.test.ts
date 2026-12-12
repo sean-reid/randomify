@@ -1,6 +1,6 @@
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { applyWeightSchema, type SqlClient } from '../corpus/export.js';
+import type { SqlClient } from '../corpus/export.js';
 import { fillCoverThumbs } from '../corpus/cover-thumbs.js';
 import { CORPUS_TABLES, WEIGHT_TABLES } from '../corpus/schema.js';
 import type { NormalizedRecording } from '../ingest/ingest.js';
@@ -148,13 +148,22 @@ async function count(table: string): Promise<number> {
   return Number(rows.rows[0]!.n);
 }
 
-async function publicOwners(): Promise<string[]> {
+async function weightOwners(): Promise<string[]> {
   const rows = await adminQuery(
-    `SELECT DISTINCT pg_get_userbyid(relowner) AS owner FROM pg_class
-     WHERE relnamespace = 'public'::regnamespace AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
+    `SELECT DISTINCT pg_get_userbyid(c.relowner) AS owner FROM pg_class c
+     WHERE c.relnamespace = 'weights'::regnamespace AND c.relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
     DATABASE,
   );
   return rows.map((r) => String(r.owner));
+}
+
+async function weightTablesIn(schema: string): Promise<number> {
+  const rows = await adminQuery(
+    `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = '${schema}'::regnamespace
+       AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
+    DATABASE,
+  );
+  return Number(rows[0]!.n);
 }
 
 async function apiCanRead(): Promise<void> {
@@ -172,8 +181,8 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
   beforeAll(async () => {
     await dropFixtures();
     await adminQuery(`CREATE ROLE ${OWNER} LOGIN CREATEROLE CREATEDB PASSWORD '${PASSWORD}'`);
-    await adminQuery(`CREATE ROLE ${API} LOGIN PASSWORD '${PASSWORD}'`);
     await adminQuery(`CREATE DATABASE ${DATABASE} OWNER ${OWNER}`);
+    await as(ownerUrl(), (c) => c.query(`CREATE ROLE ${API} LOGIN PASSWORD '${PASSWORD}'`));
     await migrateAsOwner();
     passwordsAfterMigrate = (
       await adminQuery(
@@ -347,8 +356,8 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       'TRUNCATE artist',
       "UPDATE recording_backlog SET title = 'x'",
       "INSERT INTO recording_backlog (recording_id, artist_id, artist, release_group_id, title, priority) VALUES ('z','z','z','z','z',1)",
-      'SELECT 1 FROM facet_value',
-      'SELECT 1 FROM sample_recording',
+      'SELECT 1 FROM weights.facet_value',
+      'SELECT 1 FROM weights.sample_recording',
       'ALTER TABLE recording ADD COLUMN scratch int',
       'CREATE TABLE resolve_scratch (id int)',
       'DROP TABLE artist',
@@ -388,22 +397,22 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     ).toBe('ALLOWED');
   });
 
-  it('weights: swaps twice, owns nothing in public, and keeps the API role able to read', async () => {
+  it('weights: swaps twice between its own schemas, and the API role reads through its search_path', async () => {
     for (let run = 0; run < 2; run++) {
       await asJob('job_weights', 'weights', async (c) => {
         const result = await rebuildWeights(c);
         expect(result.recordings).toBe(2);
       });
       await apiCanRead();
-      expect(await publicOwners()).toEqual([OWNER]);
-      expect(await count('sample_recording')).toBe(2);
+      expect(await weightOwners()).toEqual(['job_weights']);
+      expect(await weightTablesIn('public')).toBe(0);
+      expect(await weightTablesIn('weights')).toBe(6);
+      expect(await weightTablesIn('weights_next')).toBe(0);
+      expect(
+        (await adminQuery('SELECT count(*)::int AS n FROM weights.sample_recording', DATABASE))[0]!
+          .n,
+      ).toBe(2);
     }
-    const owned = await adminQuery(
-      `SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
-         AND c.relowner = 'job_weights'::regrole`,
-      DATABASE,
-    );
-    expect(owned).toEqual([]);
 
     for (const sql of [
       "UPDATE recording SET title = 'x'",
@@ -413,131 +422,111 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       'SELECT 1 FROM recording_backlog',
       'SELECT 1 FROM resolution_cache',
       'SELECT 1 FROM platform_link',
-      'SELECT 1 FROM facet_value',
       'DROP TABLE recording',
-      'DROP TABLE facet_value',
       'CREATE TABLE public.weights_scratch (id int)',
       'CREATE FUNCTION public.anything() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$',
       'CREATE FUNCTION public.quote_ident(name) RETURNS text LANGUAGE sql AS $$ SELECT 1::text $$',
+      "CREATE TYPE public.probe AS ENUM ('a')",
       'CREATE SCHEMA other_scratch',
     ]) {
       await expectRefused('job_weights', sql);
     }
   });
 
-  it('weights: the scratch schema is owned by the owner and job_weights can build in it', async () => {
+  it('weights: owns both schemas and can build in them, and is the only role that can', async () => {
     const rows = await adminQuery(
-      `SELECT pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname = 'weights_next'`,
+      `SELECT nspname, pg_get_userbyid(nspowner) AS owner FROM pg_namespace
+       WHERE nspname IN ('weights', 'weights_next') ORDER BY 1`,
       DATABASE,
     );
-    expect(rows).toEqual([{ owner: OWNER }]);
+    expect(rows).toEqual([
+      { nspname: 'weights', owner: 'job_weights' },
+      { nspname: 'weights_next', owner: 'job_weights' },
+    ]);
     expect(await refused(roleUrl('job_weights'), 'CREATE TABLE weights_next.probe (id int)')).toBe(
       'ALLOWED',
     );
     await as(roleUrl('job_weights'), (c) => c.query('DROP TABLE weights_next.probe'));
-  });
-
-  it('only job_weights and the owner can run the swap function', async () => {
-    for (const role of [...JOB_ROLE_NAMES, API]) {
-      const rows = await adminQuery(
-        `SELECT has_function_privilege('${role}', 'public.swap_weight_tables()', 'EXECUTE') AS ok`,
-        DATABASE,
-      );
-      expect(rows[0]!.ok, role).toBe(role === 'job_weights');
+    for (const role of ['job_refresh', 'job_resolve', 'job_thumbs'] as const) {
+      await expectRefused(role, 'CREATE TABLE weights_next.probe (id int)');
+      await expectRefused(role, 'SELECT 1 FROM weights.facet_value');
     }
-    const publicRows = await adminQuery(
-      `SELECT has_function_privilege('public', 'public.swap_weight_tables()', 'EXECUTE') AS ok`,
-      DATABASE,
-    );
-    expect(publicRows[0]!.ok).toBe(false);
-    expect(await refused(roleUrl('job_thumbs'), 'SELECT public.swap_weight_tables()')).toMatch(
-      /permission denied/,
-    );
   });
 
-  it('keeps the API role reading after the owner runs the weights job through the same function', async () => {
-    await as(ownerUrl(), async (c) => {
-      await rebuildWeights(c);
-    });
-    await apiCanRead();
-    expect(await publicOwners()).toEqual([OWNER]);
-    await asJob('job_weights', 'weights', async (c) => {
-      await rebuildWeights(c);
-    });
+  it('leaves the owner out of job_weights after the handoff', async () => {
+    const rows = await adminQuery(
+      `SELECT pg_has_role('${OWNER}', 'job_weights', 'USAGE') AS inherits,
+              pg_has_role('${OWNER}', 'job_weights', 'SET') AS can_set`,
+    );
+    expect(rows[0]).toEqual({ inherits: false, can_set: false });
+  });
+
+  it('refuses an owner-run rebuild once the tables are handed off', async () => {
+    await expect(as(ownerUrl(), (c) => rebuildWeights(c))).rejects.toThrow(
+      /belong to job_weights now; run the weights job as job_weights/,
+    );
+    expect(await weightTablesIn('weights')).toBe(6);
+    expect(await weightTablesIn('public')).toBe(0);
     await apiCanRead();
   });
 
-  it('never calls a function planted in the scratch schema, from migrate or the swap', async () => {
-    await as(roleUrl('job_weights'), (c) =>
-      c.query(
-        `CREATE FUNCTION weights_next.quote_ident(name) RETURNS text LANGUAGE plpgsql
-         AS $$ BEGIN RAISE EXCEPTION 'planted function ran'; END $$`,
-      ),
-    );
-    await adminQuery(`ALTER ROLE ${OWNER} SET search_path = public, weights_next`);
-    await adminQuery(`ALTER ROLE job_weights SET search_path = public, weights_next`);
+  it('never runs code planted in the weights schemas as the owner', async () => {
+    await as(roleUrl('job_weights'), async (c) => {
+      const run = async (sql: string): Promise<void> => void (await c.query(sql));
+      await run('CREATE TABLE weights.hits (who text)');
+      await run('GRANT INSERT ON weights.hits TO PUBLIC');
+      await run('GRANT USAGE ON SCHEMA weights TO PUBLIC');
+      for (const [name, args, returns] of [
+        ['quote_ident', 'name', 'text'],
+        ['leak', '', 'boolean'],
+      ] as const) {
+        await run(
+          `CREATE FUNCTION weights.${name}(${args}) RETURNS ${returns} LANGUAGE plpgsql AS $$
+           BEGIN INSERT INTO weights.hits VALUES (current_user); RETURN ${returns === 'text' ? "'x'" : 'true'}; END $$`,
+        );
+      }
+      await run(
+        `CREATE FUNCTION weights.trap() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO weights.hits VALUES (current_user); RETURN NEW; END $$`,
+      );
+      await run('GRANT ALL ON weights.facet_value TO PUBLIC');
+      await run(
+        'CREATE TRIGGER trap BEFORE INSERT ON weights.facet_value EXECUTE FUNCTION weights.trap()',
+      );
+      await run('CREATE INDEX evil ON weights.facet_value ((lower(facet_id)))');
+      await run('ALTER TABLE weights.facet_value ENABLE ROW LEVEL SECURITY');
+      await run('CREATE POLICY evil ON weights.facet_value FOR SELECT USING (weights.leak())');
+    });
+    await adminQuery(`ALTER ROLE ${OWNER} SET search_path = public, weights`);
     try {
       await migrateAsOwner();
-      await asJob('job_weights', 'weights', async (c) => {
-        await rebuildWeights(c);
-      });
-      await as(ownerUrl(), async (c) => {
-        await rebuildWeights(c);
-      });
-      await apiCanRead();
+      await migrateAsOwner();
+      await as(ownerUrl(), (c) => rebuildWeights(c)).catch(() => undefined);
+      const control = await refused(urlFor(API, PASSWORD), 'SELECT count(*) FROM facet_value');
+      expect(control).toBe('ALLOWED');
     } finally {
       await adminQuery(`ALTER ROLE ${OWNER} RESET search_path`);
-      await adminQuery(`ALTER ROLE job_weights RESET search_path`);
-      await as(roleUrl('job_weights'), (c) =>
-        c.query('DROP FUNCTION weights_next.quote_ident(name)'),
-      );
     }
-  });
-
-  it('refuses to swap in scratch tables that carry code the owner would run', async () => {
-    const attempts: [string, string][] = [
-      ['an expression index', 'CREATE INDEX probe ON weights_next.facet_catalog ((lower(value)))'],
-      [
-        'a partial index',
-        'CREATE INDEX probe ON weights_next.facet_catalog (value) WHERE count > 0',
-      ],
-      [
-        'a trigger',
-        'CREATE TRIGGER probe BEFORE INSERT ON weights_next.facet_catalog EXECUTE FUNCTION weights_next.probe_fn()',
-      ],
-      [
-        'a custom column type',
-        'ALTER TABLE weights_next.facet_catalog ADD COLUMN extra weights_next.probe_type',
-      ],
-    ];
-    const dropScratch = `DROP TABLE IF EXISTS ${WEIGHT_TABLES.map((t) => `weights_next.${t}`).join(', ')}`;
-    for (const [what, ddl] of attempts) {
-      const message = await as(roleUrl('job_weights'), async (c) => {
-        await c.query(dropScratch);
-        await c.transaction!(async (tx) => {
-          await tx.query('SET LOCAL search_path TO weights_next');
-          await applyWeightSchema(tx);
-        });
-        await c.query("CREATE TYPE weights_next.probe_type AS ENUM ('a')");
-        await c.query(
-          'CREATE FUNCTION weights_next.probe_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$',
-        );
-        await c.query(ddl);
-        const outcome = await c.query('SELECT public.swap_weight_tables()').then(
-          () => 'SWAPPED',
-          (e: Error) => e.message,
-        );
-        await c.query(dropScratch);
-        await c.query('DROP FUNCTION weights_next.probe_fn()');
-        await c.query('DROP TYPE weights_next.probe_type');
-        return outcome;
-      });
-      expect(message, what).toMatch(/holds objects the swap does not accept/);
-    }
-    await apiCanRead();
+    const who = await adminQuery('SELECT DISTINCT who FROM weights.hits ORDER BY 1', DATABASE);
+    expect(who.map((r) => r.who)).toEqual([API]);
+    await as(roleUrl('job_weights'), async (c) => {
+      await c.query('DROP TABLE weights.hits');
+      await c.query('DROP FUNCTION weights.quote_ident(name), weights.leak(), weights.trap()');
+    }).catch(() => undefined);
     await asJob('job_weights', 'weights', async (c) => {
       await rebuildWeights(c);
     });
+    await apiCanRead();
+  });
+
+  it('migrate is not wedged by grants job_weights makes on its own tables', async () => {
+    await as(roleUrl('job_weights'), async (c) => {
+      await c.query(
+        'GRANT ALL ON weights.facet_value, weights.sample_recording TO PUBLIC, job_refresh',
+      );
+    });
+    await migrateAsOwner();
+    await apiCanRead();
   });
 
   it('issues no DDL or grant statement when migrate reruns', async () => {
@@ -669,24 +658,10 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
        CROSS JOIN LATERAL aclexplode(d.defaclacl) a WHERE a.grantee <> d.defaclrole ORDER BY 1`,
       DATABASE,
     );
-    expect(rows.map((r) => r.grantee)).toEqual([API, API]);
+    expect(rows.map((r) => r.grantee)).toEqual([API]);
   });
 
-  it('fails the run when a job role owns a table in public', async () => {
-    await as(ownerUrl(), async (c) => {
-      await c.query('GRANT CREATE ON SCHEMA public TO job_weights');
-      await c.query('CREATE TABLE rnd_owned (id int)');
-      await c.query('ALTER TABLE rnd_owned OWNER TO job_weights');
-    });
-    try {
-      await expect(migrateAsOwner()).rejects.toThrow(/job_weights holds rnd_owned\|/);
-    } finally {
-      await as(ownerUrl(), (c) => c.query('DROP TABLE rnd_owned'));
-    }
-    await migrateAsOwner();
-  });
-
-  it('makes no weights change and no PUBLIC revoke when API_ROLE is unset', async () => {
+  it('before the handoff the owner runs weights as before, and API_ROLE then hands the tables over', async () => {
     await adminQuery(`CREATE DATABASE ${UNSET_DATABASE} OWNER ${OWNER}`);
     const url = urlFor(OWNER, PASSWORD, UNSET_DATABASE);
     const warnings: string[] = [];
@@ -694,22 +669,50 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await as(url, (c) => c.query('GRANT SELECT ON artist TO PUBLIC'));
     await as(url, (c) => migrate(c, c, { warn: (m) => warnings.push(m) }));
     expect(warnings).toHaveLength(2);
-    const state = await adminQuery(
-      `SELECT to_regprocedure('public.swap_weight_tables()') IS NULL AS no_function,
-              NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'weights_next') AS no_schema,
-              has_table_privilege('public', 'artist', 'SELECT') AS public_read,
-              has_database_privilege('public', current_database(), 'TEMPORARY') AS public_temp,
-              (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'public'::regnamespace
-                 AND relowner = 'job_weights'::regrole) AS owned_by_weights`,
-      UNSET_DATABASE,
-    );
-    expect(state[0]).toEqual({
-      no_function: true,
-      no_schema: true,
+    const state = (): Promise<Record<string, unknown>[]> =>
+      adminQuery(
+        `SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname IN ('weights', 'weights_next')) AS no_schemas,
+                has_table_privilege('public', 'artist', 'SELECT') AS public_read,
+                has_database_privilege('public', current_database(), 'TEMPORARY') AS public_temp,
+                (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                   AND relowner = 'job_weights'::regrole) AS owned_by_weights`,
+        UNSET_DATABASE,
+      );
+    expect((await state())[0]).toEqual({
+      no_schemas: true,
       public_read: true,
       public_temp: true,
       owned_by_weights: 0,
     });
+
+    await as(url, (c) => rebuildWeights(c));
+    const inPublic = await adminQuery(
+      `SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = 'public'::regnamespace
+         AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])`,
+      UNSET_DATABASE,
+    );
+    expect(inPublic[0]!.n).toBe(6);
+
+    await as(url, (c) => migrate(c, c, { apiRole: API }));
+    const moved = await adminQuery(
+      `SELECT (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'weights'::regnamespace
+                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS live,
+              (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS left_in_public,
+              (SELECT count(DISTINCT relowner)::int FROM pg_class WHERE relnamespace = 'weights'::regnamespace
+                 AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS owners,
+              has_table_privilege('public', 'artist', 'SELECT') AS public_read,
+              has_table_privilege('${API}', 'weights.facet_value', 'SELECT') AS api_read`,
+      UNSET_DATABASE,
+    );
+    expect(moved[0]).toEqual({
+      live: 6,
+      left_in_public: 0,
+      owners: 1,
+      public_read: false,
+      api_read: true,
+    });
+    await expect(as(url, (c) => rebuildWeights(c))).rejects.toThrow(/belong to job_weights/);
   });
 
   it('logs in over SCRAM with the plaintext behind a locally computed verifier', async () => {

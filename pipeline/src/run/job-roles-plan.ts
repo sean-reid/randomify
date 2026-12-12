@@ -7,17 +7,12 @@ import {
   type Grant,
   type JobRole,
 } from './job-roles.js';
-import { SCRATCH_SCHEMA, SWAP_BODY, SWAP_DDL, SWAP_FUNCTION } from './weights-swap.js';
+import { flag, planApiSearchPath, planHandoff, type RoleName } from './weights-handoff.js';
 
 export interface JobRolesOptions {
   /** The role the web API connects as. Weights, PUBLIC and TEMP changes need it, so they are skipped when it is unset. */
   apiRole?: string | undefined;
   warn?: (message: string) => void;
-}
-
-interface RoleName {
-  raw: string;
-  quoted: string;
 }
 
 const WEIGHTS_ROLE: JobRole = 'job_weights';
@@ -35,11 +30,6 @@ interface RoleRow {
   rolbypassrls: boolean;
   rolconnlimit: number;
   rolconfig: string[] | null;
-}
-
-async function flag(client: SqlClient, sql: string, params?: unknown[]): Promise<boolean> {
-  const { rows } = await client.query(sql, params);
-  return rows[0]?.ok === true;
 }
 
 async function planRoles(client: SqlClient): Promise<string[]> {
@@ -238,110 +228,28 @@ async function planPublicTableRevokes(client: SqlClient): Promise<string[]> {
   ]);
 }
 
+/** SELECT on the corpus tables still in public; the weights job grants the weight tables once they are handed off. */
 async function planApiGrants(client: SqlClient, api: RoleName): Promise<string[]> {
   const held = await heldPrivileges(client, api.raw);
-  const missing = CORPUS_TABLES.map((t) => `${t}|SELECT|`).filter((k) => !held.has(k));
+  const { rows } = await client.query(
+    `SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1)`,
+    [[...CORPUS_TABLES]],
+  );
+  const missing = rows
+    .map((r) => `${String(r.relname)}|SELECT|`)
+    .filter((k) => !held.has(k))
+    .sort();
   return statementFor('GRANT', api.quoted, missing);
 }
 
-async function planDefaultPrivileges(
-  client: SqlClient,
-  creator: RoleName,
-  api: RoleName,
-): Promise<string[]> {
-  const granted = await flag(
-    client,
-    `SELECT EXISTS (
-       SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-       WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = $1)
-         AND d.defaclnamespace = 0 AND d.defaclobjtype = 'r'
-         AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = $2)
-         AND a.privilege_type = 'SELECT') AS ok`,
-    [creator.raw, api.raw],
-  );
-  return granted
-    ? []
-    : [
-        `ALTER DEFAULT PRIVILEGES FOR ROLE ${creator.quoted} GRANT SELECT ON TABLES TO ${api.quoted}`,
-      ];
-}
+/** Only objects the migrating owner owns: what a job role makes for itself is its own business. */
+const OWNED = `c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)`;
 
-/** The scratch schema, the swap function, and who may use each. */
-async function planWeightsSetup(client: SqlClient): Promise<string[]> {
-  const statements: string[] = [];
-  const scratch = SCRATCH_SCHEMA;
-  const hasMembership = await flag(
-    client,
-    `SELECT EXISTS (SELECT 1 FROM pg_auth_members m
-       WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = $1)
-         AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-         AND m.inherit_option AND m.set_option) AS ok`,
-    [WEIGHTS_ROLE],
-  );
-  if (!hasMembership)
-    statements.push(`GRANT ${WEIGHTS_ROLE} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE`);
-
-  const schema = await client.query(
-    `SELECT pg_get_userbyid(nspowner) = current_user AS mine FROM pg_namespace WHERE nspname = $1`,
-    [scratch],
-  );
-  if (schema.rows.length === 0) statements.push(`CREATE SCHEMA ${scratch}`);
-  else if (schema.rows[0]!.mine !== true)
-    statements.push(`ALTER SCHEMA ${scratch} OWNER TO CURRENT_USER`);
-
-  const fn = await client.query(
-    `SELECT p.prosrc, p.prosecdef, p.proconfig, pg_get_userbyid(p.proowner) = current_user AS mine
-     FROM pg_proc p WHERE p.oid = to_regprocedure($1)`,
-    [SWAP_FUNCTION],
-  );
-  const current = fn.rows[0];
-  const config = (current?.proconfig as string[] | null) ?? [];
-  const functionOk =
-    current !== undefined &&
-    current.prosrc === SWAP_BODY &&
-    current.prosecdef === true &&
-    current.mine === true &&
-    config.length === 1 &&
-    config[0] === 'search_path=pg_catalog';
-  if (!functionOk) statements.push(SWAP_DDL);
-  return statements;
-}
-
-/** Fix who holds privileges on the scratch schema and the swap function; run after planWeightsSetup applies. */
-async function planPublicFunction(client: SqlClient): Promise<string[]> {
-  const sql = `SELECT has_function_privilege('public', to_regprocedure('${SWAP_FUNCTION}'), 'EXECUTE') AS ok`;
-  return (await flag(client, sql)) ? [`REVOKE ALL ON FUNCTION ${SWAP_FUNCTION} FROM PUBLIC`] : [];
-}
-
-async function planWeightsAccess(client: SqlClient): Promise<string[]> {
-  const statements: string[] = [];
-  const fnSql = `SELECT has_function_privilege($1, to_regprocedure('${SWAP_FUNCTION}'), 'EXECUTE') AS ok`;
-  for (const role of JOB_ROLE_NAMES) {
-    const wants = role === WEIGHTS_ROLE;
-    const has = await flag(client, fnSql, [role]);
-    if (wants && !has) statements.push(`GRANT EXECUTE ON FUNCTION ${SWAP_FUNCTION} TO ${role}`);
-    if (!wants && has) statements.push(`REVOKE EXECUTE ON FUNCTION ${SWAP_FUNCTION} FROM ${role}`);
-    for (const privilege of ['USAGE', 'CREATE']) {
-      const has = await flag(client, `SELECT has_schema_privilege($1, $2, $3) AS ok`, [
-        role,
-        SCRATCH_SCHEMA,
-        privilege,
-      ]);
-      if (wants && !has)
-        statements.push(`GRANT ${privilege} ON SCHEMA ${SCRATCH_SCHEMA} TO ${role}`);
-      if (!wants && has)
-        statements.push(`REVOKE ${privilege} ON SCHEMA ${SCRATCH_SCHEMA} FROM ${role}`);
-    }
-  }
-  return statements;
-}
-
-/** Compare what each job role can effectively do, PUBLIC and ownership included, with the grant table. */
 async function verifyEffective(client: SqlClient): Promise<void> {
   const cols = await client.query(
     `SELECT c.relname, c.oid, a.attname, a.attnum FROM pg_class c
      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')`,
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND ${OWNED}`,
   );
   const columnsByTable = new Map<string, string[]>();
   for (const r of cols.rows) {
@@ -355,12 +263,12 @@ async function verifyEffective(client: SqlClient): Promise<void> {
       `SELECT c.relname || '|' || p.priv || '|' || a.attname AS key
        FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
             CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) p(priv)
-       WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+       WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND ${OWNED}
          AND has_column_privilege($1, c.oid, a.attnum, p.priv)
        UNION ALL
        SELECT c.relname || '|' || p.priv || '|' FROM pg_class c
             CROSS JOIN (VALUES ('DELETE'), ('TRUNCATE'), ('TRIGGER')) p(priv)
-       WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+       WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND ${OWNED}
          AND has_table_privilege($1, c.oid, p.priv)`,
       [role],
     );
@@ -413,9 +321,6 @@ export async function applyJobRoles(
     if (options.apiRole && !apiQuoted)
       throw new Error(`API_ROLE ${options.apiRole} does not exist`);
     const apiRole = apiQuoted ? { raw: options.apiRole!, quoted: apiQuoted } : undefined;
-    const me = (await tx.query('SELECT current_user AS raw, quote_ident(current_user) AS quoted'))
-      .rows[0]!;
-    const owner = { raw: String(me.raw), quoted: String(me.quoted) };
 
     await run(tx, await planRoles(tx));
     await run(tx, await planMemberships(tx));
@@ -431,17 +336,11 @@ export async function applyJobRoles(
 
     if (!apiRole) {
       options.warn?.(
-        'API_ROLE is not set: skipped the weights swap function and scratch schema, the default privileges for the API role, and the PUBLIC and TEMPORARY revokes',
+        'API_ROLE is not set: skipped the weights handoff, the API role search_path, and the PUBLIC and TEMPORARY revokes',
       );
     } else {
-      await run(tx, await planWeightsSetup(tx));
-      await run(tx, await planPublicFunction(tx));
-      await run(tx, await planWeightsAccess(tx));
-      await run(
-        tx,
-        await planDefaultPrivileges(tx, { raw: WEIGHTS_ROLE, quoted: WEIGHTS_ROLE }, apiRole),
-      );
-      await run(tx, await planDefaultPrivileges(tx, owner, apiRole));
+      await run(tx, await planHandoff(tx, apiRole));
+      await run(tx, await planApiSearchPath(tx, apiRole));
       await verifyEffective(tx);
     }
   });

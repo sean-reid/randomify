@@ -1,6 +1,6 @@
 import type { LinkKind, PlatformId } from '@randomify/shared';
 import { bulkUpsert, toPgArray, type BulkColumn } from './bulk.js';
-import { CORPUS_TABLES, SCHEMA_SQL, WEIGHT_SCHEMA_SQL } from './schema.js';
+import { BASE_SCHEMA_SQL, CORPUS_TABLES, SCHEMA_SQL, WEIGHT_SCHEMA_SQL } from './schema.js';
 import type { CorpusWeights } from './weights.js';
 import type { FacetCatalogRow, SampleRecordingRow } from './sample.js';
 
@@ -213,9 +213,13 @@ export async function applyWeightSchema(client: SqlClient): Promise<void> {
   for (const statement of statementsOf(WEIGHT_SCHEMA_SQL)) await client.query(statement);
 }
 
-/** Create the corpus tables if they do not exist, then apply column migrations. */
-export async function applySchema(client: SqlClient): Promise<void> {
-  await applyCreates(client, SCHEMA_SQL);
+/**
+ * Create the corpus tables if they do not exist, then apply column migrations.
+ * With `weightsElsewhere` the weight tables are left alone: they live in a
+ * schema job_weights owns, and recreating them in public would shadow them.
+ */
+export async function applySchema(client: SqlClient, weightsElsewhere = false): Promise<void> {
+  await applyCreates(client, weightsElsewhere ? BASE_SCHEMA_SQL : SCHEMA_SQL);
   await addMissingColumns(client, 'recording', SCHEMA_MIGRATIONS);
   await applyTrigramIndex(client);
 }

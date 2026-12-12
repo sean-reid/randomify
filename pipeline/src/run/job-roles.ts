@@ -2,6 +2,10 @@ import type { JobName } from './job-lock.js';
 
 export type JobRole = `job_${Exclude<JobName, 'migrate'>}`;
 
+/** Where job_weights keeps the live weight tables and builds their replacements, once migrate has handed them over. */
+export const WEIGHTS_SCHEMA = 'weights';
+export const SCRATCH_SCHEMA = 'weights_next';
+
 export const JOB_ROLE_NAMES: readonly JobRole[] = [
   'job_refresh',
   'job_resolve',

@@ -3,6 +3,7 @@ import { recordSchemaVersion } from '../corpus/schema-version.js';
 import { applySchema, type SqlClient } from '../corpus/export.js';
 import { applyBacklogSchema } from './backlog.js';
 import { applyJobRoles, type JobRolesOptions } from './job-roles-plan.js';
+import { weightsHandedOff } from './weights-handoff.js';
 import { applyCacheSchema } from './postgres-cache.js';
 
 /** Exit code for a migrate that applied the schema and recorded its version but could not build the cover-thumb index. */
@@ -50,7 +51,7 @@ export async function migrate(
   indexClient: SqlClient = client,
   jobRoles?: JobRolesOptions,
 ): Promise<void> {
-  await applySchema(client);
+  await applySchema(client, await weightsHandedOff(client));
   await applyBacklogSchema(client);
   await applyCacheSchema(client);
   await recordSchemaVersion(client);
