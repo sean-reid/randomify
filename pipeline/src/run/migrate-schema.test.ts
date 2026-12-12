@@ -127,7 +127,8 @@ describe('jobs against an unmigrated database', () => {
       await applySchema(db);
       await expect(run(db)).rejects.toThrow(hint);
       await migrate(client(db));
-      await expect(run(db)).resolves.not.toThrow();
+      await expect(assertMigrated(client(db), ['recording'])).resolves.toBeUndefined();
+      await run(db);
     },
   );
 
@@ -157,6 +158,36 @@ describe('jobs against an unmigrated database', () => {
        WHERE table_name = 'recording_backlog' AND column_name = 'streaming_links'`,
     );
     expect(cols.rows).toHaveLength(1);
+  });
+});
+
+describe('migrate when the cover-thumb index build fails', () => {
+  it('records the schema version first and still fails the run', async () => {
+    const db = new PGlite();
+    const failing: SqlClient = {
+      query: (sql, params) =>
+        /CONCURRENTLY/i.test(sql)
+          ? Promise.reject(new Error('canceling statement due to lock timeout'))
+          : db.query(sql, params),
+    };
+    await expect(migrate(client(db), failing)).rejects.toThrow('lock timeout');
+    await expect(assertMigrated(client(db), ['recording'])).resolves.toBeUndefined();
+    await expect(fillCoverThumbs(client(db), { limit: 0 })).resolves.toBeDefined();
+  });
+
+  it('builds the index on the index client, not the schema client', async () => {
+    const db = new PGlite();
+    const schemaSql: string[] = [];
+    const indexSql: string[] = [];
+    const tap = (log: string[]): SqlClient => ({
+      query: (sql, params) => {
+        log.push(sql);
+        return db.query(sql, params);
+      },
+    });
+    await migrate(tap(schemaSql), tap(indexSql));
+    expect(schemaSql.some((q) => /CONCURRENTLY/i.test(q))).toBe(false);
+    expect(indexSql.some((q) => /CREATE INDEX CONCURRENTLY/i.test(q))).toBe(true);
   });
 });
 

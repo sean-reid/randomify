@@ -24,11 +24,13 @@ await withJobLock(
   'migrate',
   async () => {
     const client = createLoadClient(databaseUrl, { lockTimeoutMillis: LOCK_TIMEOUT_MS });
+    const indexClient = createLoadClient(databaseUrl, { max: 1 });
     try {
-      await migrate(client);
+      await migrate(client, indexClient);
       console.log('schema is up to date');
     } finally {
       await client.close();
+      await indexClient.close();
     }
   },
   { waitMillis: MAX_WAIT_MS },
