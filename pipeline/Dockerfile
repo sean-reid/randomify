@@ -19,4 +19,4 @@ COPY --from=build --chown=65532:65532 /out/node_modules ./node_modules
 COPY --from=build --chown=65532:65532 /out/dist ./dist
 ENV NODE_ENV=production
 USER 65532:65532
-CMD ["dist/run/resolve.js"]
+CMD ["dist/run/job.js"]

@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import { migrate } from './migrate-schema.js';
+import { TransientJobError } from './job-types.js';
 import { rebuildWeights } from './rebuild-weights.js';
 import { upsertCorpus } from '../corpus/upsert.js';
 import type { CorpusData, SqlClient } from '../corpus/export.js';
@@ -198,5 +199,28 @@ describe('rebuildWeights', () => {
       `SELECT count(*)::int AS n FROM release_group_recording`,
     );
     expect(n.rows[0]!.n).toBe(3);
+  });
+
+  it('bounds the scratch schema DDL and fails transient when a held lock times it out', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    const sql: string[] = [];
+    const stalled: SqlClient = {
+      query: (text, params) => {
+        sql.push(text);
+        if (text.includes('DROP SCHEMA')) {
+          return Promise.reject(Object.assign(new Error('lock timeout'), { code: '55P03' }));
+        }
+        return db.query(text, params);
+      },
+    };
+
+    await expect(rebuildWeights(stalled)).rejects.toBeInstanceOf(TransientJobError);
+    const drop = sql.findIndex((q) => q.includes('DROP SCHEMA'));
+    expect(sql.slice(0, drop).filter((q) => q.startsWith('SET LOCAL'))).toEqual([
+      "SET LOCAL lock_timeout = '15s'",
+      "SET LOCAL statement_timeout = '15s'",
+    ]);
+    expect(sql.at(-1)).toBe('ROLLBACK');
   });
 });

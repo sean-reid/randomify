@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import type { BinaryFetchLike, BinaryResponse } from '../resolvers/http.js';
+import { rateLimitedFetch } from '../resolvers/http.js';
 import { ensureCoverThumbIndex, fillCoverThumbs, thumbUrlFor } from './cover-thumbs.js';
 import { buildWeights } from './weights.js';
 import { recordSchemaVersion } from './schema-version.js';
@@ -117,6 +118,7 @@ describe('fillCoverThumbs', () => {
       deferred: 0,
       fetches: 2,
       aborted: false,
+      stopped: false,
     });
     expect([...urls].sort()).toEqual([thumb(1), thumb(2)]);
     expect(await thumbs(db)).toEqual({ r1: B64, r2: B64, r3: B64, r4: null });
@@ -266,6 +268,7 @@ describe('fillCoverThumbs', () => {
       deferred: 0,
       fetches: 0,
       aborted: false,
+      stopped: false,
     });
     expect(again.urls).toEqual([]);
     expect((await thumbs(db)).r1).toBe('');
@@ -340,5 +343,44 @@ describe('ensureCoverThumbIndex', () => {
       `SELECT indexdef FROM pg_indexes WHERE indexname = 'recording_cover_thumb_todo'`,
     );
     expect(def.rows[0]!.indexdef).toContain('cover_art_url IS NOT NULL');
+  });
+
+  it('stops at the batch boundary once the signal aborts, leaving the rest unfilled', async () => {
+    const db = await corpus([1, 2, 3, 4].map((n) => recording(`r${n}`, cover(n))));
+    const abort = new AbortController();
+    const { fetch } = fake(() => res(200, 'image/webp'));
+    const summary = await fillCoverThumbs(db, {
+      fetch,
+      batchSize: 2,
+      signal: abort.signal,
+      onBatch: () => abort.abort(),
+    });
+    expect(summary).toMatchObject({ scanned: 2, filled: 2, stopped: true, aborted: false });
+    expect(Object.values(await thumbs(db)).filter((v) => v === B64)).toHaveLength(2);
+
+    const rest = await fillCoverThumbs(db, { fetch, batchSize: 2 });
+    expect(rest).toMatchObject({ scanned: 2, filled: 2, stopped: false });
+  });
+
+  it('abandons the rest of a slow batch mid-way and still writes the finished thumbs', async () => {
+    const db = await corpus([1, 2, 3, 4].map((n) => recording(`r${n}`, cover(n))));
+    const abort = new AbortController();
+    const { fetch: base, urls } = fake(() => res(200, 'image/webp'));
+    const fetch = rateLimitedFetch(
+      (url) => {
+        const out = base(url);
+        abort.abort();
+        return out;
+      },
+      { minIntervalMs: 20_000, signal: abort.signal },
+    );
+
+    const began = Date.now();
+    const summary = await fillCoverThumbs(db, { fetch, batchSize: 10, signal: abort.signal });
+
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect(urls).toHaveLength(1);
+    expect(summary).toMatchObject({ filled: 1, deferred: 0, stopped: true, aborted: false });
+    expect(Object.values(await thumbs(db)).filter((v) => v === B64)).toHaveLength(1);
   });
 });

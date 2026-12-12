@@ -1,5 +1,6 @@
-import { Pool, type PoolClient, type QueryConfig } from 'pg';
+import { Pool, type PoolClient, type QueryConfig, type QueryResult } from 'pg';
 import type { SqlClient } from '../corpus/export.js';
+import { assertNotHalted } from './halt.js';
 import { isConnectionLost, withPgRetry } from './pg-retry.js';
 
 /** A pooled corpus client for the load jobs, plus a close handle. */
@@ -104,11 +105,34 @@ export function createLoadClient(
       ),
   };
 
+  // Check the halt once a connection is free, not when the statement is queued behind others.
+  async function queryOnPool(sql: string, params?: unknown[]): Promise<QueryResult> {
+    assertNotHalted();
+    const conn = await pool.connect();
+    // A checked-out client has no pool listener; the failed query reports the same error.
+    const onError = (): void => {};
+    conn.on('error', onError);
+    try {
+      assertNotHalted();
+      const result = await conn.query(sql, params);
+      conn.off('error', onError);
+      conn.release();
+      return result;
+    } catch (error) {
+      conn.off('error', onError);
+      conn.release(error as Error);
+      throw error;
+    }
+  }
+
   return {
     query: (sql, params) =>
-      withPgRetry(() => pool.query(sql, params), retry).then((r) => ({ rows: r.rows })),
+      withPgRetry(() => queryOnPool(sql, params), retry).then((r) => ({ rows: r.rows })),
     async transaction(fn) {
-      const conn: PoolClient = await withPgRetry(() => pool.connect(), retry);
+      const conn: PoolClient = await withPgRetry(() => {
+        assertNotHalted();
+        return pool.connect();
+      }, retry);
       // A checked-out client has no pool listener; an unheard socket error would crash the process.
       let lost: Error | undefined;
       const onError = (error: Error) => {
@@ -117,11 +141,16 @@ export function createLoadClient(
       conn.on('error', onError);
       let discard: Error | undefined;
       try {
+        assertNotHalted();
         await conn.query('BEGIN');
         const tx: SqlClient = {
-          query: (sql, params) => conn.query(sql, params).then((r) => ({ rows: r.rows })),
+          query: (sql, params) => {
+            assertNotHalted();
+            return conn.query(sql, params).then((r) => ({ rows: r.rows }));
+          },
         };
         const result = await fn(tx);
+        assertNotHalted();
         await conn.query('COMMIT');
         return result;
       } catch (error) {

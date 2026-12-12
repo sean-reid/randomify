@@ -120,6 +120,8 @@ export interface RateLimitOptions {
   minIntervalMs?: number;
   /** How many times to retry on HTTP 429 before giving up. */
   max429Retries?: number;
+  /** Once aborted, waiting calls reject without sending their request. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -134,6 +136,7 @@ export function rateLimitedFetch<R extends { status: number; discard?: () => Pro
 ): (url: string) => Promise<R> {
   const minIntervalMs = options.minIntervalMs ?? 250;
   const max429Retries = options.max429Retries ?? 2;
+  const signal = options.signal;
   let nextAllowedAt = 0;
 
   const reserveSlot = async (penaltyMs = 0): Promise<void> => {
@@ -141,12 +144,26 @@ export function rateLimitedFetch<R extends { status: number; discard?: () => Pro
     const startAt = Math.max(now, nextAllowedAt) + penaltyMs;
     nextAllowedAt = startAt + minIntervalMs;
     const wait = startAt - now;
-    if (wait > 0) await delay(wait);
+    if (wait <= 0) return;
+    if (!signal) return delay(wait);
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, wait);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   };
 
   return async (url) => {
     for (let attempt = 0; ; attempt++) {
       await reserveSlot(attempt === 0 ? 0 : minIntervalMs * 4 * attempt);
+      signal?.throwIfAborted();
       const res = await base(url);
       if (res.status === 429 && attempt < max429Retries) {
         await res.discard?.().catch(() => undefined);

@@ -18,6 +18,8 @@ export interface FillCoverThumbsSummary {
   deferred: number;
   fetches: number;
   aborted: boolean;
+  /** True when the signal aborted before the scan finished. */
+  stopped: boolean;
 }
 
 export interface FillCoverThumbsOptions {
@@ -27,6 +29,8 @@ export interface FillCoverThumbsOptions {
   limit?: number;
   /** Stop after the batch that crosses this budget. */
   maxMs?: number;
+  /** Stop at the next batch boundary once aborted, and start no new fetches. */
+  signal?: AbortSignal;
   onBatch?: (summary: FillCoverThumbsSummary) => void | Promise<void>;
 }
 
@@ -92,11 +96,16 @@ export async function fillCoverThumbs(
     deferred: 0,
     fetches: 0,
     aborted: false,
+    stopped: false,
   };
 
   let cursorUrl = '';
   let cursorId = '';
   while (summary.scanned < limit) {
+    if (options.signal?.aborted) {
+      summary.stopped = true;
+      break;
+    }
     const take = Math.min(batchSize, limit - summary.scanned);
     const { rows } = await client.query(
       `SELECT id, cover_art_url FROM recording
@@ -133,11 +142,13 @@ export async function fillCoverThumbs(
     let deferredUrls = 0;
     await Promise.all(
       [...idsByUrl].map(async ([coverUrl, ids]) => {
+        if (options.signal?.aborted) return;
         const thumbUrl = thumbUrlFor(coverUrl);
         if (thumbUrl == null) return record(ids, '');
         summary.fetches += 1;
         const outcome = await fetchThumb(fetcher, thumbUrl);
         if (outcome.kind === 'thumb') return record(ids, outcome.value);
+        if (options.signal?.aborted) return;
         deferredUrls += 1;
         summary.deferred += ids.length;
       }),
@@ -153,6 +164,10 @@ export async function fillCoverThumbs(
     }
     await options.onBatch?.({ ...summary });
 
+    if (options.signal?.aborted) {
+      summary.stopped = true;
+      break;
+    }
     if (deferredUrls >= ABORT_DEFERRED_URLS) {
       summary.aborted = true;
       break;
