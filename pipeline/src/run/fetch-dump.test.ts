@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMessage, generateKey, readKey, sign } from 'openpgp';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { fetchDump, parseSums, removePartFiles, verifySignature } from './fetch-dump.js';
+import { fetchDump, parseSums, verifySignature } from './fetch-dump.js';
 import { MUSICBRAINZ_KEY_FINGERPRINT, MUSICBRAINZ_PUBLIC_KEY } from './musicbrainz-key.js';
 
 const DUMP = '20260101-000000';
@@ -263,6 +264,24 @@ describe('fetchDump', () => {
     expect(s.archiveRequests()).toEqual([]);
   });
 
+  it('refuses to overwrite a leftover part file and leaves it alone', async () => {
+    const s = await setup();
+    const part = join(s.outDir, `${CORE}.part`);
+    await writeFile(part, 'someone else');
+    await expect(s.run()).rejects.toThrow(/already exists/);
+    expect(await readFile(part, 'utf8')).toBe('someone else');
+  });
+
+  it('keeps a pre-existing final file when a later archive fails', async () => {
+    const bad = Buffer.from(ARCHIVES[DERIVED]!);
+    bad[10] = (bad[10] ?? 0) ^ 0xff;
+    const s = await setup({ archives: { ...ARCHIVES, [DERIVED]: bad } });
+    const earlier = join(s.outDir, DERIVED);
+    await writeFile(earlier, 'old');
+    await expect(s.run({ archives: [DERIVED] })).rejects.toThrow(/already exists|mismatch/);
+    expect(await readFile(earlier, 'utf8')).toBe('old');
+  });
+
   it('follows a relative redirect over HTTPS', async () => {
     const s = await setup({
       tls: true,
@@ -358,13 +377,82 @@ describe('parseSums', () => {
   });
 });
 
-describe('removePartFiles', () => {
-  it('removes only .part files', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'fetch-dump-'));
-    await writeFile(join(dir, 'a.tar.bz2.part'), 'x');
-    await writeFile(join(dir, 'b.tar.bz2'), 'x');
-    await removePartFiles(dir);
-    expect(await readdir(dir)).toEqual(['b.tar.bz2']);
-    await rm(dir, { recursive: true });
+describe('fetch-dump CLI', () => {
+  const dist = join(import.meta.dirname, '../../dist/run/fetch-dump-main.js');
+  const dirs: string[] = [];
+  const servers: Server[] = [];
+
+  afterEach(async () => {
+    servers.splice(0).forEach((s) => {
+      s.close();
+      s.closeAllConnections();
+    });
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+
+  async function scratch(): Promise<string> {
+    const d = await mkdtemp(join(tmpdir(), 'fetch-dump-cli-'));
+    dirs.push(d);
+    return d;
+  }
+
+  async function launch(args: string[], config: object) {
+    const dir = await scratch();
+    const script = join(dir, 'run.mjs');
+    await writeFile(
+      script,
+      `import { main } from ${JSON.stringify(dist)};\n` +
+        `await main(JSON.parse(process.env.ARGS), JSON.parse(process.env.CONFIG));\n`,
+    );
+    const child = spawn(process.execPath, [script], {
+      env: { ...process.env, ARGS: JSON.stringify(args), CONFIG: JSON.stringify(config) },
+    });
+    let stderr = '';
+    child.stderr.on('data', (d) => (stderr += d));
+    const exit = new Promise<number | null>((r) => child.on('exit', (code) => r(code)));
+    return { child, exit, stderr: () => stderr };
+  }
+
+  it('removes the part file and exits non-zero on SIGTERM mid-download', async () => {
+    const keys = await generateKey({
+      type: 'ecc',
+      curve: 'ed25519Legacy',
+      userIDs: [{ name: 'cli test' }],
+      format: 'object',
+    });
+    const signer: Keys = {
+      armoredKey: keys.publicKey.armor(),
+      fingerprint: keys.publicKey.getFingerprint(),
+      privateKey: keys.privateKey,
+    };
+    const sumsText = Buffer.from(sums(ARCHIVES));
+    const { server, base } = await serve({
+      '/LATEST': DUMP,
+      [`/${DUMP}/SHA256SUMS`]: sumsText,
+      [`/${DUMP}/SHA256SUMS.asc`]: await detached(sumsText, signer),
+      [`/${DUMP}/${CORE}`]: { stallAfter: 50_000, body: ARCHIVES[CORE]! },
+    });
+    servers.push(server);
+    const outDir = await scratch();
+    const run = await launch([outDir, CORE], {
+      baseUrl: base,
+      allowHttpBase: true,
+      publicKey: signer.armoredKey,
+      fingerprint: signer.fingerprint,
+    });
+    for (let i = 0; i < 100 && !(await readdir(outDir)).includes(`${CORE}.part`); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(await readdir(outDir)).toEqual([`${CORE}.part`]);
+    run.child.kill('SIGTERM');
+    expect(await run.exit).not.toBe(0);
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  it('rejects --dump without a value', async () => {
+    const outDir = await scratch();
+    const run = await launch([outDir, '--dump'], {});
+    expect(await run.exit).toBe(1);
+    expect(run.stderr()).toMatch(/--dump needs a value/);
   });
 });

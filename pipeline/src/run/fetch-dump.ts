@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdir, open as openFile, rename, rm } from 'node:fs/promises';
 import { get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { join } from 'node:path';
@@ -29,7 +29,7 @@ export interface FetchDumpOptions {
   fingerprint?: string;
   /** Permit a plain-HTTP baseUrl (loopback test servers). Redirects must still be HTTPS. */
   allowHttpBase?: boolean;
-  /** PEM CA certificate(s) trusted in addition to the system roots (test servers). */
+  /** PEM CA certificate(s) trusted instead of the system roots (test servers). */
   tlsCa?: string;
   /** Abort a request after this long without data. */
   idleTimeoutMs?: number;
@@ -147,11 +147,31 @@ export function parseSums(text: string): Map<string, string> {
   return sums;
 }
 
+const inFlightParts = new Set<string>();
+
+export function removeInFlightParts(): void {
+  for (const part of inFlightParts) rmSync(part, { force: true });
+  inFlightParts.clear();
+}
+
 async function downloadVerified(url: URL, dest: string, expected: string, net: Net): Promise<void> {
   const part = `${dest}${PART_SUFFIX}`;
   const hash = createHash('sha256');
+  const res = await request(url, net);
+  let handle;
   try {
-    const res = await request(url, net);
+    handle = await openFile(part, 'wx');
+  } catch (err) {
+    res.destroy();
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`${part} already exists; remove it if no other fetch-dump is running`, {
+        cause: err,
+      });
+    }
+    throw err;
+  }
+  inFlightParts.add(part);
+  try {
     await pipeline(
       res,
       async function* (source: AsyncIterable<Buffer>) {
@@ -160,7 +180,7 @@ async function downloadVerified(url: URL, dest: string, expected: string, net: N
           yield chunk;
         }
       },
-      createWriteStream(part, { flags: 'wx' }),
+      handle.createWriteStream(),
     );
     const actual = hash.digest('hex');
     if (actual !== expected) {
@@ -170,6 +190,8 @@ async function downloadVerified(url: URL, dest: string, expected: string, net: N
   } catch (err) {
     await rm(part, { force: true });
     throw err;
+  } finally {
+    inFlightParts.delete(part);
   }
 }
 
@@ -213,8 +235,8 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
     for (const name of archives) {
       const want = expected.get(name)!;
       const dest = join(opts.outDir, name);
-      written.push(dest);
       await downloadVerified(new URL(`${dir}/${name}`), dest, want, net);
+      written.push(dest);
       files[name] = dest;
     }
   } catch (err) {
@@ -222,10 +244,4 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
     throw err;
   }
   return { dump, files };
-}
-
-export async function removePartFiles(dir: string): Promise<void> {
-  for (const f of await readdir(dir)) {
-    if (f.endsWith(PART_SUFFIX)) await rm(join(dir, f), { force: true });
-  }
 }
