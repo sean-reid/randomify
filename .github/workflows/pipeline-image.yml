@@ -38,10 +38,20 @@ jobs:
       - name: Smoke test, job entrypoint
         run: |
           code=0
-          out=$(docker run --rm randomify-pipeline:ci dist/run/cover-thumbs-cli.js 2>&1) || code=$?
+          out=$(docker run --rm randomify-pipeline:ci 2>&1) || code=$?
+          echo "$out"
+          test "$code" -eq 2
+          echo "$out" | grep -qx 'usage: job <resolve|weights|thumbs>'
+          echo "$out" | grep -q '"outcome":"usage","exitCode":2'
+
+      - name: Smoke test, job without a database
+        run: |
+          code=0
+          out=$(docker run --rm randomify-pipeline:ci dist/run/job.js thumbs 2>&1) || code=$?
           echo "$out"
           test "$code" -eq 1
-          echo "$out" | grep -qx 'DATABASE_URL is required'
+          echo "$out" | grep -q 'DATABASE_URL is required'
+          echo "$out" | grep -q '"outcome":"failed","exitCode":1'
 
       - name: Smoke test, native bindings
         run: |
