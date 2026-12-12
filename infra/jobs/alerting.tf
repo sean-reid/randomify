@@ -46,10 +46,11 @@ resource "aws_sns_topic_policy" "alerts" {
 
 locals {
   cloudtrail_detail_types = ["AWS API Call via CloudTrail"]
+  spot_reclaim_exit_code  = 75
 
   alert_rules = {
     task-stopped = {
-      description = "A job task failed, failed to start or lost its Spot capacity"
+      description = "A job task failed, failed to start, or a Spot reclaim went wrong"
       pattern = {
         source        = ["aws.ecs"]
         "detail-type" = ["ECS Task State Change"]
@@ -57,8 +58,15 @@ locals {
           clusterArn = [aws_ecs_cluster.jobs.arn]
           lastStatus = ["STOPPED"]
           "$or" = [
-            { containers = { exitCode = [{ "anything-but" = [0] }] } },
-            { stopCode = ["TaskFailedToStart", "SpotInterruption"] },
+            {
+              stopCode   = [{ "anything-but" = ["SpotInterruption"] }]
+              containers = { exitCode = [{ "anything-but" = [0] }] }
+            },
+            { stopCode = ["TaskFailedToStart"] },
+            {
+              stopCode   = ["SpotInterruption"]
+              containers = { exitCode = [{ "anything-but" = [0, local.spot_reclaim_exit_code] }] }
+            },
           ]
         }
       }
@@ -76,36 +84,6 @@ locals {
       }
       paths    = { type = "$.detail.type", severity = "$.detail.severity", title = "$.detail.title" }
       template = "\"GuardDuty finding, severity <severity>: <title> (<type>)\""
-    }
-
-    root-sign-in = {
-      description = "Root console sign-in"
-      pattern = {
-        source        = ["aws.signin"]
-        "detail-type" = ["AWS Console Sign In via CloudTrail", "AWS Console Signin via CloudTrail"]
-        detail        = { userIdentity = { type = ["Root"] } }
-      }
-      paths    = { ip = "$.detail.sourceIPAddress", result = "$.detail.responseElements.ConsoleLogin" }
-      template = "\"Root console sign-in from <ip>: <result>\""
-    }
-
-    iam-change = {
-      description = "IAM policy, role, user or access key change"
-      pattern = {
-        source        = ["aws.iam"]
-        "detail-type" = local.cloudtrail_detail_types
-        detail = {
-          eventSource = ["iam.amazonaws.com"]
-          eventName = [
-            { wildcard = "*Policy*" },
-            { wildcard = "*Role*" },
-            { wildcard = "*User*" },
-            { wildcard = "*AccessKey*" },
-          ]
-        }
-      }
-      paths    = { event = "$.detail.eventName", who = "$.detail.userIdentity.arn", ip = "$.detail.sourceIPAddress" }
-      template = "\"IAM change <event> by <who> from <ip>\""
     }
 
     network-change = {
