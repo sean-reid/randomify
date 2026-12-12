@@ -23,12 +23,12 @@ locals {
 
 resource "aws_route53_resolver_firewall_domain_list" "allowed" {
   name    = "randomify-jobs-allowed"
-  domains = local.allowed_domains
+  domains = [for d in local.allowed_domains : "${d}."]
 }
 
 resource "aws_route53_resolver_firewall_domain_list" "everything" {
   name    = "randomify-jobs-everything"
-  domains = ["*"]
+  domains = ["*."]
 }
 
 resource "aws_route53_resolver_firewall_rule_group" "jobs" {
