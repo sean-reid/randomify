@@ -2,7 +2,7 @@ data "archive_file" "watchdog" {
   type        = "zip"
   source_dir  = "${path.module}/lambda/watchdog"
   output_path = "${path.module}/.build/watchdog.zip"
-  excludes    = ["caps.test.mjs"]
+  excludes    = ["*.test.mjs"]
 }
 
 resource "aws_cloudwatch_log_group" "watchdog" {
@@ -119,7 +119,7 @@ data "aws_iam_policy_document" "scheduler_watchdog" {
 
 resource "aws_iam_role" "scheduler_watchdog" {
   name               = "randomify-watchdog-scheduler"
-  assume_role_policy = data.aws_iam_policy_document.scheduler_trust.json
+  assume_role_policy = data.aws_iam_policy_document.scheduler_trust["watchdog"].json
 }
 
 resource "aws_iam_role_policy" "scheduler_watchdog" {

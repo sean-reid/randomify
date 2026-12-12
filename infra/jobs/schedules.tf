@@ -10,7 +10,16 @@ resource "aws_sqs_queue" "dlq" {
   message_retention_seconds = 14 * 24 * 3600
 }
 
+locals {
+  scheduler_arn_prefix = "arn:aws:scheduler:${local.region}:${local.account_id}:schedule/default"
+}
+
 data "aws_iam_policy_document" "scheduler_trust" {
+  for_each = {
+    jobs     = "${local.scheduler_arn_prefix}/randomify-*"
+    watchdog = "${local.scheduler_arn_prefix}/randomify-watchdog"
+  }
+
   statement {
     actions = ["sts:AssumeRole"]
 
@@ -23,6 +32,12 @@ data "aws_iam_policy_document" "scheduler_trust" {
       test     = "StringEquals"
       variable = "aws:SourceAccount"
       values   = [local.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [each.value]
     }
   }
 }
@@ -73,7 +88,7 @@ data "aws_iam_policy_document" "scheduler_jobs" {
 
 resource "aws_iam_role" "scheduler" {
   name               = "randomify-job-scheduler"
-  assume_role_policy = data.aws_iam_policy_document.scheduler_trust.json
+  assume_role_policy = data.aws_iam_policy_document.scheduler_trust["jobs"].json
 }
 
 resource "aws_iam_role_policy" "scheduler" {
