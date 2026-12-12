@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const cli = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'pipeline',
+  'dist',
+  'run',
+  'rotate-role-cli.js',
+);
+if (!existsSync(cli)) {
+  console.error('build the pipeline first: pnpm --filter @randomify/pipeline build');
+  process.exit(1);
+}
+await import(pathToFileURL(cli).href);

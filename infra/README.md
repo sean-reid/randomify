@@ -24,11 +24,11 @@ The bootstrap state stays local and is not backed up. If it is lost, run `tofu i
 
 ## Setting a secret
 
-Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
+Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <job>` instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
 
 ```sh
 read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type SecureString \
-  --name /randomify/production/resolve/database-url \
+  --name /randomify/production/resolve/healthcheck-url \
   --key-id alias/randomify-jobs \
   --value file:///dev/stdin; unset VALUE
 ```
