@@ -32,6 +32,17 @@ export interface LoadClientOptions {
 
 export const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
 
+/** The connection string with lock_timeout appended to its own `options` parameter. */
+function withLockTimeout(connectionString: string, lockTimeoutMillis: number): string {
+  const url = new URL(connectionString);
+  const existing = url.searchParams.get('options');
+  url.searchParams.set(
+    'options',
+    [existing, `-c lock_timeout=${lockTimeoutMillis}`].filter(Boolean).join(' '),
+  );
+  return url.toString();
+}
+
 /**
  * The direct endpoint for a Neon connection string. Jobs bypass the pooler:
  * it runs in transaction mode, which cannot hold a session advisory lock and
@@ -61,12 +72,12 @@ export function createLoadClient(
   options: LoadClientOptions = {},
 ): LoadClient {
   const pool = new Pool({
-    connectionString: directUrl(connectionString),
+    connectionString:
+      options.lockTimeoutMillis != null
+        ? withLockTimeout(directUrl(connectionString), options.lockTimeoutMillis)
+        : directUrl(connectionString),
     enableChannelBinding: true,
     max: options.max ?? 4,
-    ...(options.lockTimeoutMillis != null
-      ? { options: `-c lock_timeout=${options.lockTimeoutMillis}` }
-      : {}),
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
     query_timeout: options.queryTimeoutMillis ?? 20 * 60_000,
     keepAlive: true,
