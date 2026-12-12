@@ -37,14 +37,14 @@ locals {
     "staging-load" = {
       environment = "staging", job = "load"
       cpu         = 2048, memory = 8192, storage = 30, scratch = true
-      env         = { NODE_OPTIONS = "--max-old-space-size=6144", CANDIDATE_LIMIT = "1000" }
+      env         = { NODE_OPTIONS = "--max-old-space-size=6144", MB_CANDIDATE_LIMIT = "1000" }
       cap_seconds = 4 * local.hour, retry_age_seconds = 2 * local.hour
       cron        = "cron(45 3 ? * SUN *)", spot = true
     }
     "dev-load" = {
       environment = "dev", job = "load"
       cpu         = 2048, memory = 8192, storage = 30, scratch = true
-      env         = { NODE_OPTIONS = "--max-old-space-size=6144", CANDIDATE_LIMIT = "1000" }
+      env         = { NODE_OPTIONS = "--max-old-space-size=6144", MB_CANDIDATE_LIMIT = "1000" }
       cap_seconds = 4 * local.hour, retry_age_seconds = 2 * local.hour
       cron        = "cron(15 3 ? * SUN *)", spot = true
     }
