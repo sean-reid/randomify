@@ -1,5 +1,6 @@
 import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import type { SqlClient } from '../corpus/export.js';
+import { assertNotHalted } from './halt.js';
 import { isConnectionLost, withPgRetry } from './pg-retry.js';
 
 /** A pooled corpus client for the load jobs, plus a close handle. */
@@ -106,9 +107,15 @@ export function createLoadClient(
 
   return {
     query: (sql, params) =>
-      withPgRetry(() => pool.query(sql, params), retry).then((r) => ({ rows: r.rows })),
+      withPgRetry(() => {
+        assertNotHalted();
+        return pool.query(sql, params);
+      }, retry).then((r) => ({ rows: r.rows })),
     async transaction(fn) {
-      const conn: PoolClient = await withPgRetry(() => pool.connect(), retry);
+      const conn: PoolClient = await withPgRetry(() => {
+        assertNotHalted();
+        return pool.connect();
+      }, retry);
       // A checked-out client has no pool listener; an unheard socket error would crash the process.
       let lost: Error | undefined;
       const onError = (error: Error) => {
@@ -119,7 +126,10 @@ export function createLoadClient(
       try {
         await conn.query('BEGIN');
         const tx: SqlClient = {
-          query: (sql, params) => conn.query(sql, params).then((r) => ({ rows: r.rows })),
+          query: (sql, params) => {
+            assertNotHalted();
+            return conn.query(sql, params).then((r) => ({ rows: r.rows }));
+          },
         };
         const result = await fn(tx);
         await conn.query('COMMIT');

@@ -11,7 +11,11 @@ import {
 } from '../testing/fake-pg-server.js';
 import { SCHEMA_VERSION } from '../corpus/schema-version.js';
 import { EXIT_CODES } from './exit-codes.js';
-import { runJob as runJobInProcess } from './job-runner.js';
+import {
+  DEFAULT_PING_DEADLINE_SECONDS,
+  DEFAULT_STOP_GRACE_SECONDS,
+  runJob as runJobInProcess,
+} from './job-runner.js';
 
 const JOB_JS = fileURLToPath(new URL('../../dist/run/job.js', import.meta.url));
 const TOPIC = 'topic-s3cret';
@@ -282,5 +286,75 @@ describe('job entrypoint', () => {
       expect(push?.body).not.toContain(secret);
     }
     expect(run.stderr).toContain('[redacted]');
+  });
+
+  describe('with a healthcheck host that never answers', () => {
+    let silent: Server;
+    let silentUrl: string;
+
+    beforeEach(async () => {
+      silent = createServer(() => {});
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+      silentUrl = `http://127.0.0.1:${(silent.address() as AddressInfo).port}/hc`;
+    });
+
+    afterEach(async () => {
+      silent.closeAllConnections();
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
+    });
+
+    it('stops at once and exits 75 when the lock connection dies mid-run', async () => {
+      let queriesAtLoss = -1;
+      const DATABASE_URL = await startPg((sql) => {
+        if (!sql.includes('DROP SCHEMA')) return happy(sql);
+        if (queriesAtLoss < 0) queriesAtLoss = pg!.queries.length;
+        pg!.resetAll();
+        return 'hang';
+      });
+      const run = await runJob(['weights'], { DATABASE_URL, HEALTHCHECK_URL: silentUrl });
+
+      expect(run.code).toBe(EXIT_CODES.transient);
+      expect(run.summary).toMatchObject({ outcome: 'lock_lost', exitCode: 75 });
+      expect(run.elapsedMs).toBeLessThan(5_000);
+      expect(queriesAtLoss).toBeGreaterThan(0);
+      expect(pg!.queries).toHaveLength(queriesAtLoss);
+    });
+
+    it('keeps stop, grace and pings inside the 120 s stopTimeout', async () => {
+      expect(DEFAULT_STOP_GRACE_SECONDS + DEFAULT_PING_DEADLINE_SECONDS).toBeLessThan(120);
+      const DATABASE_URL = await startPg(except('DROP SCHEMA', 'hang'));
+      const run = await runJob(
+        ['weights'],
+        {
+          DATABASE_URL,
+          HEALTHCHECK_URL: silentUrl,
+          STOP_GRACE_SECONDS: '1',
+          PING_DEADLINE_SECONDS: '2',
+        },
+        (kill) => {
+          const wait = setInterval(() => {
+            if (pg?.queries.some((q) => q.sql.includes('DROP SCHEMA'))) {
+              clearInterval(wait);
+              kill('SIGTERM');
+            }
+          }, 20);
+        },
+      );
+
+      expect(run.code).toBe(EXIT_CODES.transient);
+      expect(run.elapsedMs).toBeLessThan(1_000 + 2_000 + 3_000);
+    });
+
+    it('exits with the decided code when SIGTERM arrives during the pings', async () => {
+      const DATABASE_URL = await startPg(except('DROP SCHEMA', 'error'));
+      const run = await runJob(
+        ['weights'],
+        { DATABASE_URL, HEALTHCHECK_URL: silentUrl, PING_DEADLINE_SECONDS: '30' },
+        (kill) => void setTimeout(() => kill('SIGTERM'), 1_500),
+      );
+
+      expect(run.code).toBe(EXIT_CODES.failure);
+      expect(run.elapsedMs).toBeLessThan(5_000);
+    });
   });
 });

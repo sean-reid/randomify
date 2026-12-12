@@ -1,6 +1,7 @@
 import { EXIT_CODES, type ExitCode } from './exit-codes.js';
 import { intEnv, type Env } from './env.js';
 import type { JobResult, JobRuntime } from './job-types.js';
+import { haltDatabase, resetHalt } from './halt.js';
 import { installRedaction } from './redact.js';
 import { notifyFailure, pingHealthcheck } from './notify.js';
 import { isTransientPgError } from './pg-retry.js';
@@ -33,7 +34,11 @@ export const JOBS: Readonly<Record<string, JobDefinition>> = {
 };
 
 /** Seconds between asking a job to stop and giving up on it; under Fargate's 120 s stopTimeout. */
-const DEFAULT_STOP_GRACE_SECONDS = 80;
+export const DEFAULT_STOP_GRACE_SECONDS = 80;
+/** Total time the final pings get; grace plus this stays under the 120 s stopTimeout. */
+export const DEFAULT_PING_DEADLINE_SECONDS = 20;
+/** Pings after a lost lock get less, since the process keeps running until they finish. */
+const LOST_LOCK_PING_SECONDS = 2;
 
 type Outcome = 'done' | 'skipped' | 'stopped' | 'lock_lost' | 'transient' | 'failed' | 'usage';
 
@@ -68,6 +73,7 @@ export async function runJob(
   env: Env,
   jobs: Readonly<Record<string, JobDefinition>> = JOBS,
 ): Promise<ExitCode> {
+  resetHalt();
   const restoreConsole = installRedaction(env);
   try {
     return await runJobRedacted(name, env, jobs);
@@ -103,9 +109,11 @@ async function runJobRedacted(
 
   let capSeconds: number;
   let graceSeconds: number;
+  let pingDeadlineSeconds: number;
   try {
     capSeconds = intEnv(env, 'MAX_RUNTIME_SECONDS', definition.capSeconds);
     graceSeconds = intEnv(env, 'STOP_GRACE_SECONDS', DEFAULT_STOP_GRACE_SECONDS);
+    pingDeadlineSeconds = intEnv(env, 'PING_DEADLINE_SECONDS', DEFAULT_PING_DEADLINE_SECONDS);
   } catch (error) {
     console.error(describe(error));
     return summarize({ outcome: 'usage', code: EXIT_CODES.usage });
@@ -138,6 +146,8 @@ async function runJobRedacted(
       signal: abort.signal,
       onLost: (error) => {
         console.error(`${name}: lost the job lock (${error.message})`);
+        haltDatabase('job lock lost');
+        abort.abort();
         forceEnding({ outcome: 'lock_lost', code: EXIT_CODES.transient });
       },
     })
@@ -148,23 +158,50 @@ async function runJobRedacted(
   clearTimeout(graceTimer);
   process.off('SIGTERM', onSigterm);
   process.off('SIGINT', onSigint);
+  const exitNow = (): void => process.exit(ending.code);
+  process.on('SIGTERM', exitNow);
+  process.on('SIGINT', exitNow);
 
   if (ending.error !== undefined) console.error(`${name} failed: ${describe(ending.error)}`);
+  const code = summarize(ending);
 
-  await started;
-  if (ending.outcome === 'done') {
-    await pingHealthcheck(env.HEALTHCHECK_URL, 'success');
-  } else if (ending.outcome !== 'skipped') {
-    await pingHealthcheck(env.HEALTHCHECK_URL, 'fail');
-  }
-  if (ending.outcome === 'failed') {
-    const seconds = Math.round((performance.now() - startedAt) / 1000);
-    await notifyFailure(
-      env.NTFY_TOPIC,
-      env.NTFY_SERVER || 'https://ntfy.sh',
-      `randomify ${name} failed`,
-      `${name} failed after ${seconds}s. Check the task logs.`,
-    );
-  }
-  return summarize(ending);
+  const seconds = Math.round((performance.now() - startedAt) / 1000);
+  const deadlineSeconds =
+    ending.outcome === 'lock_lost' ? LOST_LOCK_PING_SECONDS : pingDeadlineSeconds;
+  await withDeadline(
+    Promise.allSettled([
+      started.then(() => finalPing(env, ending.outcome)),
+      ending.outcome === 'failed'
+        ? notifyFailure(
+            env.NTFY_TOPIC,
+            env.NTFY_SERVER || 'https://ntfy.sh',
+            `randomify ${name} failed`,
+            `${name} failed after ${seconds}s. Check the task logs.`,
+          )
+        : undefined,
+    ]),
+    deadlineSeconds * 1000,
+  );
+  process.off('SIGTERM', exitNow);
+  process.off('SIGINT', exitNow);
+  return code;
+}
+
+function finalPing(env: Env, outcome: Outcome): Promise<void> {
+  if (outcome === 'done') return pingHealthcheck(env.HEALTHCHECK_URL, 'success');
+  if (outcome === 'skipped') return Promise.resolve();
+  return pingHealthcheck(env.HEALTHCHECK_URL, 'fail');
+}
+
+/** Resolve when `work` settles or after `ms`, whichever comes first. */
+async function withDeadline(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn(`pings: gave up after ${ms / 1000}s`);
+      resolve();
+    }, ms);
+  });
+  await Promise.race([work, expired]);
+  clearTimeout(timer);
 }
