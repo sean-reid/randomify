@@ -5,7 +5,7 @@
  * readers always see a complete corpus.
  */
 /** recording.cover_thumb: NULL is not attempted, '' is permanently unavailable, else a base64 WebP. */
-const BASE_SCHEMA_SQL = `
+export const BASE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS artist (
   id       TEXT PRIMARY KEY,
   name     TEXT NOT NULL,

@@ -30,6 +30,7 @@ fi
 
 # load_env <env> - source data/musicbrainz/<env>.env (gitignored). Expected vars:
 #   DATABASE_URL    Neon connection string for this environment's corpus
+#   WEIGHTS_DATABASE_URL  job_weights connection string for rebuild-weights (optional; required once migrate hands the weight tables over)
 #   CANDIDATE_LIMIT cap on backlog candidates (1000 for dev/staging; unset = full, prod)
 #   RESOLVE_LIMIT   recordings to resolve per run (default 1000)
 #   HEALTHCHECK_URL healthchecks.io ping URL for the running job (optional)
@@ -85,12 +86,18 @@ notify() {
 # migrate_schema [needs-index] - apply the corpus schema before a job; the jobs
 # themselves never run DDL. Call after the pipeline build, with DATABASE_URL
 # loaded. Exit 3 means the schema is applied and only the cover-thumb index
-# failed, which only a caller passing needs-index treats as fatal.
+# failed, which only a caller passing needs-index treats as fatal. Exit 4
+# means the schema is applied and only the job roles failed, which never gates
+# a job.
 migrate_schema() {
   local code=0
   DATABASE_URL="$DATABASE_URL" pnpm --dir "$RANDOMIFY_REPO/pipeline" run migrate || code=$?
   if [ "$code" -eq 3 ] && [ "${1:-}" != needs-index ]; then
     echo "warning: cover-thumb index build failed; continuing" >&2
+    return 0
+  fi
+  if [ "$code" -eq 4 ]; then
+    echo "warning: job roles were not applied; continuing" >&2
     return 0
   fi
   return "$code"

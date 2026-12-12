@@ -3,8 +3,11 @@ import { applyWeightSchema, withTransaction, type SqlClient } from '../corpus/ex
 import { BASE_TABLES, WEIGHT_TABLES } from '../corpus/schema.js';
 import { fillWeightTables } from '../corpus/weights-sql.js';
 import { TransientJobError } from './job-types.js';
+import { SCRATCH_SCHEMA, WEIGHTS_SCHEMA } from './job-roles.js';
+import { weightsHandedOff } from './weights-handoff.js';
 
-const SCRATCH_SCHEMA = 'weights_next';
+const WEIGHTS_ROLE = 'job_weights';
+const JOB_SEARCH_PATH = `${SCRATCH_SCHEMA}, pg_catalog, pg_temp`;
 const SWAP_ATTEMPTS = 5;
 const SCRATCH_DDL_TIMEOUT = '15s';
 const LOCK_TIMEOUT = '55P03';
@@ -18,12 +21,20 @@ const STATEMENT_TIMEOUT = '57014';
  * Nothing here runs DDL against a live table: even a no-op ALTER TABLE on
  * recording takes an exclusive lock and queues every spin behind it. Run on
  * its own (daily) cadence because it is O(corpus).
+ *
+ * After migrate hands the weight tables to job_weights they live in the
+ * `weights` schema, the build happens in `weights_next`, and the swap moves
+ * tables between those two schemas, so the job needs nothing in public. From
+ * then on only job_weights may run it. Before that the tables are in public
+ * and the table owner runs it.
  */
 export async function rebuildWeights(client: SqlClient): Promise<{ recordings: number }> {
   await assertMigrated(client, BASE_TABLES);
-  await resetScratchSchema(client);
+  const handedOff = await weightsHandedOff(client);
+  if (handedOff) await requireWeightsRole(client);
+  await resetScratchSchema(client, handedOff);
   const recordings = await withTransaction(client, async (tx) => {
-    await tx.query(`SET LOCAL search_path TO ${SCRATCH_SCHEMA}`);
+    await tx.query(`SET LOCAL search_path TO ${handedOff ? JOB_SEARCH_PATH : SCRATCH_SCHEMA}`);
     await applyWeightSchema(tx);
     const filled = await fillWeightTables(tx);
     // Planner statistics travel with the table, so the swapped-in copy plans
@@ -32,23 +43,39 @@ export async function rebuildWeights(client: SqlClient): Promise<{ recordings: n
     return filled;
   });
 
-  await swapIntoPublic(client);
-  await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA}`);
+  await swapIntoLive(client, handedOff ? WEIGHTS_SCHEMA : 'public');
+  if (!handedOff) await client.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA}`);
 
   return { recordings };
 }
 
+async function requireWeightsRole(client: SqlClient): Promise<void> {
+  const { rows } = await client.query('SELECT current_user AS name');
+  if (rows[0]?.name !== WEIGHTS_ROLE) {
+    throw new Error(
+      `the weight tables belong to ${WEIGHTS_ROLE} now; run the weights job as ${WEIGHTS_ROLE} (WEIGHTS_DATABASE_URL on the laptop), not as ${String(rows[0]?.name)}`,
+    );
+  }
+}
+
 /**
- * Drop and recreate the scratch schema. A run that exited mid-build leaves its
+ * Empty the scratch schema: drop its tables when job_weights keeps the schema,
+ * else drop and recreate it. A run that exited mid-build leaves its
  * transaction open on the server until Postgres notices the dead connection,
- * and that transaction holds the schema; waiting behind it would stall every
- * later run, so give up quickly and let a retry find it gone.
+ * and that transaction holds the scratch tables; waiting behind it would stall
+ * every later run, so give up quickly and let a retry find it gone.
  */
-async function resetScratchSchema(client: SqlClient): Promise<void> {
+async function resetScratchSchema(client: SqlClient, keepSchema: boolean): Promise<void> {
   try {
     await withTransaction(client, async (tx) => {
       await tx.query(`SET LOCAL lock_timeout = '${SCRATCH_DDL_TIMEOUT}'`);
       await tx.query(`SET LOCAL statement_timeout = '${SCRATCH_DDL_TIMEOUT}'`);
+      if (keepSchema) {
+        await tx.query(
+          `DROP TABLE IF EXISTS ${WEIGHT_TABLES.map((t) => `${SCRATCH_SCHEMA}.${t}`).join(', ')}`,
+        );
+        return;
+      }
       await tx.query(`DROP SCHEMA IF EXISTS ${SCRATCH_SCHEMA} CASCADE`);
       await tx.query(`CREATE SCHEMA ${SCRATCH_SCHEMA}`);
     });
@@ -65,16 +92,16 @@ async function resetScratchSchema(client: SqlClient): Promise<void> {
  * idempotent. A long-running read can hold the swap off; rather than queue new
  * readers behind it, give up after a short wait and retry.
  */
-async function swapIntoPublic(client: SqlClient): Promise<void> {
+async function swapIntoLive(client: SqlClient, live: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await withTransaction(client, async (tx) => {
         await tx.query(`SET LOCAL lock_timeout = '5s'`);
         await tx.query(
-          `DROP TABLE IF EXISTS ${WEIGHT_TABLES.map((t) => `public.${t}`).join(', ')}`,
+          `DROP TABLE IF EXISTS ${WEIGHT_TABLES.map((t) => `${live}.${t}`).join(', ')}`,
         );
         for (const table of WEIGHT_TABLES) {
-          await tx.query(`ALTER TABLE ${SCRATCH_SCHEMA}.${table} SET SCHEMA public`);
+          await tx.query(`ALTER TABLE ${SCRATCH_SCHEMA}.${table} SET SCHEMA ${live}`);
         }
       });
       return;
