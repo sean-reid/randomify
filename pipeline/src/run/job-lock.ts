@@ -23,9 +23,9 @@ export interface JobLockOptions {
   connectionTimeoutMillis?: number;
   /** Waits before each retry of a lock connection that failed to open. */
   retryDelaysMs?: readonly number[];
-  /** Check the lock connection is alive this often (default 60s). */
+  /** Check the lock connection is alive this often (default 30s). */
   heartbeatMillis?: number;
-  /** Treat the lock as lost once a heartbeat has gone this many ms without a reply (default 15s). */
+  /** Treat the lock as lost when a heartbeat is past this many ms unanswered on two ticks in a row (default 15s). */
   heartbeatTimeoutMillis?: number;
   /** Called once if the lock connection dies mid-run. Defaults to exiting the process. */
   onLost?: (error: Error) => void;
@@ -129,7 +129,7 @@ export async function withJobLock(
         return;
       }
       fail(new Error('lock connection stopped answering'));
-    }, options.heartbeatMillis ?? 60_000);
+    }, options.heartbeatMillis ?? 30_000);
     heartbeat.unref();
 
     await body();

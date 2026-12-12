@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const created = vi.hoisted(() => ({ pool: [] as unknown[], client: [] as unknown[] }));
 
@@ -35,6 +35,10 @@ const direct = {
   connectionString: 'postgresql://u:p@ep-x-123.us-west-2.aws.neon.tech/db?sslmode=require',
   enableChannelBinding: true,
 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   created.pool.length = 0;
