@@ -51,6 +51,15 @@ jobs:
         env:
           PUBLIC_RANDOMIFY_API: https://${{ inputs.api_host }}
           CLOUDFLARE_ENV: ${{ inputs.wrangler_env }}
+      - name: Check the web Worker name
+        env:
+          EXPECTED: randomify-web-${{ inputs.wrangler_env || 'dev' }}
+        run: |
+          name=$(jq -r .name apps/web/.svelte-kit/cloudflare/worker/wrangler.json)
+          if [ "$name" != "$EXPECTED" ]; then
+            echo "built worker is $name, expected $EXPECTED" >&2
+            exit 1
+          fi
       - name: Deploy web Worker
         env:
           WEB_DOMAIN: ${{ vars.WEB_DOMAIN }}
