@@ -1,6 +1,6 @@
 name: Deploy environment
 
-# Reusable deploy of one environment: the API Worker, the web Pages project,
+# Reusable deploy of one environment: the API Worker, the web Worker,
 # then a smoke check that the live /health reports the commit just deployed.
 on:
   workflow_call:
@@ -15,9 +15,6 @@ on:
         type: string
         default: ''
       api_host:
-        required: true
-        type: string
-      pages_project:
         required: true
         type: string
 
@@ -53,10 +50,13 @@ jobs:
         run: pnpm --filter @randomify/web build
         env:
           PUBLIC_RANDOMIFY_API: https://${{ inputs.api_host }}
-      - name: Deploy web to Pages
+          CLOUDFLARE_ENV: ${{ inputs.wrangler_env }}
+      - name: Deploy web Worker
+        env:
+          WEB_DOMAIN: ${{ vars.WEB_DOMAIN }}
         run: >-
-          pnpm --filter @randomify/web exec wrangler pages deploy
-          --project-name=${{ inputs.pages_project }} --branch=production --commit-dirty=true
+          pnpm --filter @randomify/web exec wrangler deploy
+          ${WEB_DOMAIN:+--domain "$WEB_DOMAIN"}
       - name: Smoke check the live API
         env:
           HEALTH_URL: https://${{ inputs.api_host }}/health
