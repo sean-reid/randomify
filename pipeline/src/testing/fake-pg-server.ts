@@ -38,6 +38,9 @@ function message(type: string, body: Buffer): Buffer {
 const authOk = message('R', Buffer.from([0, 0, 0, 0]));
 const readyForQuery = message('Z', Buffer.from('I'));
 const commandComplete = message('C', Buffer.from('SELECT 0\0'));
+const parseComplete = message('1', Buffer.alloc(0));
+const bindComplete = message('2', Buffer.alloc(0));
+const noData = message('n', Buffer.alloc(0));
 const syntaxError = message(
   'E',
   Buffer.from('SERROR\0C42601\0Msyntax error at or near "SELEC"\0\0', 'ascii'),
@@ -65,7 +68,7 @@ function singleRow({ column, value, oid = 25 }: Row): Buffer[] {
 /**
  * A Postgres wire-protocol server just complete enough for node-postgres to
  * connect and run simple-protocol statements, answering each one as `reply`
- * says: succeed, succeed after a delay, answer with a one-row value, close the
+ * says (over the simple or the extended protocol): succeed, succeed after a delay, answer with a one-row value, close the
  * socket, reset it, never answer, or return a syntax error.
  */
 export async function startFakeServer(
@@ -98,6 +101,7 @@ export async function startFakeServer(
     const silent = onConnect(conn) === 'silent';
     let buffer = Buffer.alloc(0);
     let started = false;
+    let pending: { sql: string; action: Reply | undefined } | undefined;
     socket.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       for (;;) {
@@ -126,6 +130,28 @@ export async function startFakeServer(
         if (type === 'X') {
           socket.end();
           return;
+        }
+        if (type === 'P' || type === 'B' || type === 'D' || type === 'E' || type === 'S') {
+          if (type === 'P') {
+            const sql = body.subarray(body.indexOf(0) + 1, body.indexOf(0, body.indexOf(0) + 1));
+            pending = { sql: sql.toString(), action: undefined };
+            state.queries.push({ conn, sql: pending.sql });
+            pending.action = reply(conn, pending.sql);
+            if (pending.action === 'drop') return void socket.destroy();
+            if (pending.action === 'reset') return void socket.resetAndDestroy();
+          }
+          if (pending === undefined || pending.action === 'hang') continue;
+          const action = pending.action;
+          const isRow = typeof action === 'object' && 'column' in action;
+          if (type === 'P') socket.write(action === 'error' ? syntaxError : parseComplete);
+          else if (action === 'error') {
+            if (type === 'S') socket.write(readyForQuery);
+          } else if (type === 'B') socket.write(bindComplete);
+          else if (type === 'D') socket.write(isRow ? singleRow(action)[0]! : noData);
+          else if (type === 'E')
+            socket.write(isRow ? Buffer.concat(singleRow(action).slice(1)) : commandComplete);
+          else socket.write(readyForQuery);
+          continue;
         }
         if (type !== 'Q') continue;
         const sql = body.subarray(0, body.length - 1).toString();
