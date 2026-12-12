@@ -36,17 +36,19 @@ resource "aws_route53_resolver_firewall_rule_group" "jobs" {
 }
 
 resource "aws_route53_resolver_firewall_rule" "allow" {
-  name                    = "allow-listed"
-  action                  = "ALLOW"
-  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.allowed.id
-  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.jobs.id
-  priority                = 100
+  name   = "allow-listed"
+  action = "ALLOW"
+
+  firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"
+  firewall_domain_list_id            = aws_route53_resolver_firewall_domain_list.allowed.id
+  firewall_rule_group_id             = aws_route53_resolver_firewall_rule_group.jobs.id
+  priority                           = 100
 }
 
 resource "aws_route53_resolver_firewall_rule" "block" {
   name                    = "block-the-rest"
-  action                  = "BLOCK"
-  block_response          = "NXDOMAIN"
+  action                  = var.dns_catch_all_action
+  block_response          = var.dns_catch_all_action == "BLOCK" ? "NXDOMAIN" : null
   firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.everything.id
   firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.jobs.id
   priority                = 200
