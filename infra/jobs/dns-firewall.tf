@@ -10,7 +10,7 @@ locals {
     "*.dzcdn.net",
     "hc-ping.com",
     "ntfy.sh",
-    "*.aws.neon.tech",
+    "*.us-west-2.aws.neon.tech",
     "api.ecr.${local.endpoint_suffix}",
     "${local.account_id}.dkr.ecr.${local.endpoint_suffix}",
     "${local.guardduty_agent_account}.dkr.ecr.${local.endpoint_suffix}",
