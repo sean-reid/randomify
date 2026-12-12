@@ -308,6 +308,29 @@ describe('hyperdriveId', () => {
   });
 });
 
+describe('hyperdriveInstructions quoting', () => {
+  it('survives quotes, spaces and substitutions in the path', () => {
+    const dir = mkdtempSync(join(tmpdir(), "rotate-api-it's $(touch pwned) `x` "));
+    const out = join(dir, "a'b; touch pwned2 #.url");
+    const password = 'Zy-_0123456789abcXYZ';
+    writeFileSync(out, `postgres://api_reader:${password}@host.example/neondb\n`);
+    const lines = hyperdriveInstructions('c'.repeat(32), out);
+    const command = lines.find((l) => l.includes('hyperdrive update'))!;
+    const substitution = /--origin-password (.*)$/.exec(command)![1]!;
+    const echoed = execFileSync('sh', ['-c', `printf %s ${substitution}`], {
+      encoding: 'utf8',
+      cwd: dir,
+    });
+    expect(echoed).toBe(password);
+    expect(existsSync(join(dir, 'pwned'))).toBe(false);
+    expect(existsSync(join(dir, 'pwned2'))).toBe(false);
+    const rm = lines.find((l) => l.trim().startsWith('rm '))!;
+    execFileSync('sh', ['-c', rm.trim()], { cwd: dir });
+    expect(existsSync(out)).toBe(false);
+    expect(lines.join('\n')).toMatch(/visible in local process arguments/);
+  });
+});
+
 describe('hyperdriveInstructions', () => {
   it('names the update command and extracts the password from the file by itself', () => {
     const out = join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');

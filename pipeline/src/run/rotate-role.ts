@@ -227,14 +227,22 @@ export function hyperdriveId(wranglerToml: string, environment: Environment): st
   throw new ConfigError(`apps/api/wrangler.toml has no ${header} id`);
 }
 
+/** A POSIX shell word that expands to exactly `value`. */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 /** What the operator runs next. Reads the password out of the file so it never appears in this output. */
 export function hyperdriveInstructions(id: string, out: string): string[] {
-  const password = `"$(sed -E 's#^[^:]+://[^:]+:([^@]*)@.*#\\1#' '${out}')"`;
+  const password = `"$(sed -E 's#^[^:]+://[^:]+:([^@]*)@.*#\\1#' ${shellQuote(out)})"`;
   return [
     `Point Hyperdrive config ${id} at ${API_ROLE}:`,
     `  pnpm --dir apps/api exec wrangler hyperdrive update ${id} --origin-user ${API_ROLE} --origin-password ${password}`,
+    'The password is visible in local process arguments while wrangler runs; the dashboard avoids that.',
     `Or in the dashboard: Workers & Pages, Hyperdrive, the config with id ${id}, Edit, set the user to ${API_ROLE} and the password to the one after the second colon in ${out}.`,
-    `Then delete ${out}. The previous password stopped working when the role was rotated, so on a live ${API_ROLE} run the update right away.`,
+    'Then delete the file:',
+    `  rm ${shellQuote(out)}`,
+    `The previous password stopped working when the role was rotated, so on a live ${API_ROLE} run the update right away.`,
   ];
 }
 
