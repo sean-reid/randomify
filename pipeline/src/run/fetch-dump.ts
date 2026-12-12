@@ -35,6 +35,8 @@ export interface FetchDumpOptions {
   idleTimeoutMs?: number;
   /** Called with the resolved dump name before anything is downloaded. */
   onDump?: (dump: string) => void;
+  /** Stops the download; the partial file is removed. */
+  signal?: AbortSignal;
 }
 
 interface Net {
@@ -154,7 +156,13 @@ export function removeInFlightParts(): void {
   inFlightParts.clear();
 }
 
-async function downloadVerified(url: URL, dest: string, expected: string, net: Net): Promise<void> {
+async function downloadVerified(
+  url: URL,
+  dest: string,
+  expected: string,
+  net: Net,
+  signal?: AbortSignal,
+): Promise<void> {
   const part = `${dest}${PART_SUFFIX}`;
   const hash = createHash('sha256');
   const res = await request(url, net);
@@ -181,6 +189,7 @@ async function downloadVerified(url: URL, dest: string, expected: string, net: N
         }
       },
       handle.createWriteStream(),
+      signal ? { signal } : {},
     );
     const actual = hash.digest('hex');
     if (actual !== expected) {
@@ -235,7 +244,8 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
     for (const name of archives) {
       const want = expected.get(name)!;
       const dest = join(opts.outDir, name);
-      await downloadVerified(new URL(`${dir}/${name}`), dest, want, net);
+      opts.signal?.throwIfAborted();
+      await downloadVerified(new URL(`${dir}/${name}`), dest, want, net, opts.signal);
       written.push(dest);
       files[name] = dest;
     }
