@@ -62,12 +62,8 @@ resource "aws_ecs_task_definition" "job" {
     ]
 
     secrets = [
-      for name, variable in {
-        "database-url"    = "DATABASE_URL"
-        "healthcheck-url" = "HEALTHCHECK_URL"
-        "ntfy-topic"      = "NTFY_TOPIC"
-      } :
-      { name = variable, valueFrom = aws_ssm_parameter.secret["${each.key}/${name}"].arn }
+      for id, secret in local.job_secrets[each.key] :
+      { name = secret.variable, valueFrom = aws_ssm_parameter.secret["${each.key}/${id}"].arn }
     ]
 
     logConfiguration = {

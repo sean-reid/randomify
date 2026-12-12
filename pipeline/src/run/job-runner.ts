@@ -5,6 +5,7 @@ import { haltDatabase, resetHalt } from './halt.js';
 import { installRedaction } from './redact.js';
 import { notifyFailure, pingHealthcheck } from './notify.js';
 import { isTransientPgError } from './pg-retry.js';
+import { runLoad, type LoadStep, type StepRunner } from './load-job.js';
 import { refreshConfig, runRefreshJob } from './refresh-job.js';
 import { resolveConfig, runResolve } from './resolve-job.js';
 import { runThumbs, thumbsConfig } from './thumbs-job.js';
@@ -18,24 +19,20 @@ export interface JobDefinition {
 
 const HOUR = 3600;
 
+const STEPS: Readonly<Record<LoadStep, StepRunner>> = {
+  refresh: async (env, runtime) => runRefreshJob(refreshConfig(env), runtime),
+  resolve: async (env, runtime) => runResolve(resolveConfig(env, 'RESOLVE_LIMIT'), runtime),
+  weights: async (env, runtime) => runWeights(weightsConfig(env), runtime),
+  thumbs: async (env, runtime) => runThumbs(thumbsConfig(env), runtime),
+};
+
 /** Every job the entrypoint can run, by name. */
 export const JOBS: Readonly<Record<string, JobDefinition>> = {
-  refresh: {
-    capSeconds: 4 * HOUR,
-    run: async (env, runtime) => runRefreshJob(refreshConfig(env), runtime),
-  },
-  resolve: {
-    capSeconds: 5 * HOUR,
-    run: async (env, runtime) => runResolve(resolveConfig(env, 'RESOLVE_LIMIT'), runtime),
-  },
-  weights: {
-    capSeconds: HOUR,
-    run: async (env, runtime) => runWeights(weightsConfig(env), runtime),
-  },
-  thumbs: {
-    capSeconds: HOUR / 2,
-    run: async (env, runtime) => runThumbs(thumbsConfig(env), runtime),
-  },
+  refresh: { capSeconds: 4 * HOUR, run: STEPS.refresh },
+  resolve: { capSeconds: 5 * HOUR, run: STEPS.resolve },
+  weights: { capSeconds: HOUR, run: STEPS.weights },
+  thumbs: { capSeconds: HOUR / 2, run: STEPS.thumbs },
+  load: { capSeconds: 4 * HOUR, run: async (env, runtime) => runLoad(env, runtime, STEPS) },
 };
 
 /** Seconds between asking a job to stop and giving up on it; under Fargate's 120 s stopTimeout. */

@@ -50,15 +50,32 @@ locals {
     }
   }
 
-  secret_names = ["database-url", "healthcheck-url", "ntfy-topic"]
+  # The dev and staging load runs these steps, each as its own database role.
+  load_roles = ["refresh", "resolve", "weights", "thumbs"]
 
-  secrets = {
-    for pair in setproduct(keys(local.jobs), local.secret_names) :
-    "${pair[0]}/${pair[1]}" => {
-      key  = pair[0]
-      name = "/randomify/${local.jobs[pair[0]].environment}/${local.jobs[pair[0]].job}/${pair[1]}"
-    }
+  # A role's connection string lives at /randomify/<environment>/<role>/database-url,
+  # where bin/rotate-neon-role writes it; the alert settings belong to the task.
+  job_secrets = {
+    for key, job in local.jobs : key => merge(
+      {
+        for role in(job.job == "load" ? local.load_roles : [job.job]) :
+        (job.job == "load" ? "database-url-${role}" : "database-url") => {
+          name     = "/randomify/${job.environment}/${role}/database-url"
+          variable = job.job == "load" ? "DATABASE_URL_${upper(role)}" : "DATABASE_URL"
+        }
+      },
+      {
+        "healthcheck-url" = { name = "/randomify/${job.environment}/${job.job}/healthcheck-url", variable = "HEALTHCHECK_URL" }
+        "ntfy-topic"      = { name = "/randomify/${job.environment}/${job.job}/ntfy-topic", variable = "NTFY_TOPIC" }
+      },
+    )
   }
+
+  secrets = merge([
+    for key, secrets in local.job_secrets : {
+      for id, secret in secrets : "${key}/${id}" => { key = key, name = secret.name }
+    }
+  ]...)
 
   log_group_prefix = "/randomify/jobs"
 }

@@ -27,6 +27,15 @@ describe('redaction', () => {
     }
   });
 
+  it("collects each load step's URL", () => {
+    const { plain, bounded } = secretsFrom({
+      DATABASE_URL_REFRESH: 'postgres://job_refresh:r3fresh-pw@ep-a.neon.tech/app',
+      DATABASE_URL_THUMBS: 'postgres://job_thumbs:thumb5-pw@ep-a.neon.tech/app',
+    });
+    expect(plain).toEqual(expect.arrayContaining(['r3fresh-pw', 'thumb5-pw']));
+    expect(bounded).toEqual(expect.arrayContaining(['job_refresh', 'job_thumbs']));
+  });
+
   it('redacts what a db-layer retry warning would print', () => {
     const line =
       'lock: connect failed (connect ECONNREFUSED ep-cool-1.eu-west-2.aws.neon.tech:5432 for us3r); retry 1 in 1000ms';
