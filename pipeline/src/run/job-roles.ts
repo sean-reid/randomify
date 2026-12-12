@@ -1,3 +1,4 @@
+import { CORPUS_TABLES } from '../corpus/schema.js';
 import type { JobName } from './job-lock.js';
 
 export type JobRole = `job_${Exclude<JobName, 'migrate'>}`;
@@ -13,17 +14,26 @@ export const JOB_ROLE_NAMES: readonly JobRole[] = [
   'job_weights',
 ];
 
+/** The role the web API connects as, through Hyperdrive. */
+export const API_ROLE = 'api_reader';
+export type ApiRole = typeof API_ROLE;
+
+/** Every role migrate creates and holds to its grant table. */
+export type ManagedRole = JobRole | ApiRole;
+export const MANAGED_ROLE_NAMES: readonly ManagedRole[] = [...JOB_ROLE_NAMES, API_ROLE];
+
 interface RoleSettings {
-  /** Lock connection plus the pool the job opens (default 4, used one query at a time except resolve), plus one spare while the server reaps a dropped session. */
+  /** Jobs: lock connection plus the pool the job opens (default 4, used one query at a time except resolve), plus one spare while the server reaps a dropped session. The API: Hyperdrive's per-config cap of about 20 origin connections, with half again for a second pool it may open elsewhere. */
   connectionLimit: number;
-  /** Longest statement the job runs, held under the client's 20 minute query timeout. */
+  /** Jobs: longest statement, held under the client's 20 minute query timeout. The API: the slowest read is a live facet aggregate, and Hyperdrive ends any statement at 60 seconds. */
   statementTimeout: string;
-  /** Longest gap between statements inside one of the job's transactions. */
+  /** Longest gap between statements inside one transaction. The API opens none. */
   idleInTransactionTimeout: string;
 }
 
-/** Per-role limits, applied with ALTER ROLE. */
-export const ROLE_SETTINGS: Record<JobRole, RoleSettings> = {
+/** Per-role defaults, applied with ALTER ROLE. A session can still SET its own values. */
+export const ROLE_SETTINGS: Record<ManagedRole, RoleSettings> = {
+  api_reader: { connectionLimit: 30, statementTimeout: '15s', idleInTransactionTimeout: '10s' },
   job_refresh: { connectionLimit: 3, statementTimeout: '5min', idleInTransactionTimeout: '30s' },
   job_resolve: { connectionLimit: 6, statementTimeout: '5min', idleInTransactionTimeout: '30s' },
   job_thumbs: { connectionLimit: 3, statementTimeout: '5min', idleInTransactionTimeout: '30s' },
@@ -61,9 +71,11 @@ const READ_WRITE: readonly Grant[] = [
 /**
  * The whole grant model. Every privilege a job role holds is listed here and
  * anything else it holds on a public table is revoked. job_weights builds in
- * the weights_next schema and owns nothing in public.
+ * the weights_next schema and owns nothing in public. api_reader reads the
+ * tables the API queries; the weight tables carry it into `weights` with them.
  */
-export const TABLE_GRANTS: Record<JobRole, Readonly<Record<string, readonly Grant[]>>> = {
+export const TABLE_GRANTS: Record<ManagedRole, Readonly<Record<string, readonly Grant[]>>> = {
+  api_reader: Object.fromEntries(CORPUS_TABLES.map((table) => [table, [{ privilege: 'SELECT' }]])),
   job_refresh: {
     schema_version: [{ privilege: 'SELECT' }],
     recording_backlog: [

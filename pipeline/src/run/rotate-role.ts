@@ -1,16 +1,21 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { directUrl } from './db.js';
 import { ConfigError } from './env.js';
-import { JOB_ROLE_NAMES, type JobRole } from './job-roles.js';
+import { API_ROLE, MANAGED_ROLE_NAMES, type JobRole } from './job-roles.js';
 
 export const ENVIRONMENTS = ['dev', 'staging', 'production'] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 
 export const ROTATE_JOBS = ['refresh', 'resolve', 'thumbs', 'weights'] as const;
 export type RotateJob = (typeof ROTATE_JOBS)[number];
+
+/** `api` rotates the API role, whose connection string goes to Hyperdrive instead of SSM. */
+export const API_TARGET = 'api';
+export const ROTATE_TARGETS = [...ROTATE_JOBS, API_TARGET] as const;
+export type RotateTarget = (typeof ROTATE_TARGETS)[number];
 
 const SCRAM_ITERATIONS = 4096;
 const KMS_ALIAS = 'alias/randomify-jobs';
@@ -147,6 +152,114 @@ export async function rotate(options: RotateOptions, deps: RotateDeps): Promise<
   log(`${role}: login verified`);
 }
 
+export interface RotateApiOptions {
+  environment: Environment;
+  ownerUrl: string;
+  /** Where the new connection URL is written, mode 600. Must not exist. */
+  out: string;
+  log?: (message: string) => void;
+}
+
+/**
+ * Give the API role a new random password and write its connection string to a
+ * new owner-only file. The file is created first so a path that cannot be
+ * written fails before the password changes, and is removed again when the
+ * password cannot be set. The plaintext reaches the terminal nowhere.
+ */
+export async function rotateApi(
+  options: RotateApiOptions,
+  deps: Pick<RotateDeps, 'setRolePassword' | 'checkLogin'>,
+): Promise<void> {
+  const { environment, out } = options;
+  const log = options.log ?? (() => {});
+  const password = generatePassword();
+  const url = jobDatabaseUrl(options.ownerUrl, API_ROLE, password);
+  const secrets = [password, url, options.ownerUrl];
+  const fail = (message: string, error: unknown): never => {
+    const reason = scrub(error instanceof Error ? error.message : String(error), secrets);
+    throw new RotateError(`${message}\n  cause: ${reason}`);
+  };
+
+  try {
+    writeFileSync(out, `${url}\n`, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    return fail(
+      `${API_ROLE} on ${environment}: could not create ${out}. Nothing changed: the role keeps its old password. The file must not already exist.`,
+      error,
+    );
+  }
+  log(`${out}: created with mode 600`);
+
+  try {
+    await deps.setRolePassword(API_ROLE, scramVerifier(password));
+  } catch (error) {
+    unlinkSync(out);
+    return fail(
+      `${API_ROLE} on ${environment}: could not set the password. Nothing changed and ${out} was removed. If the role does not exist, run migrate first.`,
+      error,
+    );
+  }
+  log(`${API_ROLE}: password set in the database`);
+
+  try {
+    const who = await deps.checkLogin(url);
+    if (who !== API_ROLE) throw new Error(`connected as ${who}`);
+  } catch (error) {
+    return fail(
+      `${API_ROLE} on ${environment}: the password is set and ${out} is written, but a login with that URL failed. Check that the host is reachable and the role can connect, then run the command again with a new --out path.`,
+      error,
+    );
+  }
+  log(`${API_ROLE}: login verified`);
+}
+
+/** The `[[hyperdrive]]` id for an environment in apps/api/wrangler.toml; dev is the top-level binding. */
+export function hyperdriveId(wranglerToml: string, environment: Environment): string {
+  const header = environment === 'dev' ? '[[hyperdrive]]' : `[[env.${environment}.hyperdrive]]`;
+  const start = wranglerToml.split('\n').findIndex((line) => line.trim() === header);
+  if (start >= 0) {
+    for (const line of wranglerToml.split('\n').slice(start + 1)) {
+      if (line.trim().startsWith('[')) break;
+      const id = /^\s*id\s*=\s*"([0-9a-f]{32})"/.exec(line);
+      if (id) return id[1]!;
+    }
+  }
+  throw new ConfigError(`apps/api/wrangler.toml has no ${header} id`);
+}
+
+/** A POSIX shell word that expands to exactly `value`. */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** What the operator runs next. Reads the password out of the file so it never appears in this output. */
+export function hyperdriveInstructions(id: string, out: string): string[] {
+  const password = `"$(sed -E 's#^[^:]+://[^:]+:([^@]*)@.*#\\1#' ${shellQuote(out)})"`;
+  return [
+    `Point Hyperdrive config ${id} at ${API_ROLE}:`,
+    `  pnpm --dir apps/api exec wrangler hyperdrive update ${id} --origin-user ${API_ROLE} --origin-password ${password}`,
+    'The password is visible in local process arguments while wrangler runs; the dashboard avoids that.',
+    `Or in the dashboard: Workers & Pages, Hyperdrive, the config with id ${id}, Edit, set the user to ${API_ROLE} and the password to the one after the second colon in ${out}.`,
+    'Then delete the file:',
+    `  rm ${shellQuote(out)}`,
+    `The previous password stopped working when the role was rotated, so on a live ${API_ROLE} run the update right away.`,
+  ];
+}
+
+export function describeApiDryRun(options: RotateApiOptions): string[] {
+  const target = new URL(directUrl(options.ownerUrl));
+  return [
+    `environment: ${options.environment}`,
+    `role: ${API_ROLE}`,
+    `database: ${target.host}${target.pathname}`,
+    '1. generate a 32-byte random password and compute its SCRAM-SHA-256 verifier locally',
+    `2. create ${options.out} with mode 600 holding the connection URL, failing if it exists`,
+    `3. connect as the owner and run ALTER ROLE ${API_ROLE} PASSWORD '<verifier>'`,
+    `4. connect as ${API_ROLE} with sslmode=verify-full and channel_binding=require to confirm the login`,
+    '5. print the wrangler command that points Hyperdrive at the role',
+  ];
+}
+
 export function describeDryRun(options: RotateOptions): string[] {
   const role = roleFor(options.job);
   const target = new URL(directUrl(options.ownerUrl));
@@ -169,7 +282,7 @@ export function realDeps(
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || DEFAULT_REGION;
   return {
     async setRolePassword(role, verifier) {
-      if (!JOB_ROLE_NAMES.includes(role as JobRole)) throw new Error(`unknown role ${role}`);
+      if (!MANAGED_ROLE_NAMES.includes(role as JobRole)) throw new Error(`unknown role ${role}`);
       if (!VERIFIER_SHAPE.test(verifier)) throw new Error('malformed verifier');
       const client = new Client({ connectionString: directUrl(ownerUrl) });
       await client.connect();

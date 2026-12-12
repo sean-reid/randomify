@@ -42,8 +42,8 @@ export function exitCodeFor(error: unknown): number {
  * repeatedly. The schema version is recorded before the cover-thumb index so a
  * stuck build cannot gate the other jobs; a failed build still fails the run.
  * `indexClient` should have no lock timeout, since a concurrent build waits on
- * older transactions. With `jobRoles` set it also applies the per-job roles and
- * their grants, after the index, so a roles failure never gates the jobs; it
+ * older transactions. With `jobRoles` set it also applies the per-job roles, the API
+ * role, and their grants, after the index, so a roles failure never gates the jobs; it
  * needs a role allowed to create roles.
  */
 export async function migrate(
