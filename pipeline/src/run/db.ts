@@ -1,4 +1,4 @@
-import { Pool, type PoolClient, type QueryConfig } from 'pg';
+import { Pool, type PoolClient, type QueryConfig, type QueryResult } from 'pg';
 import type { SqlClient } from '../corpus/export.js';
 import { assertNotHalted } from './halt.js';
 import { isConnectionLost, withPgRetry } from './pg-retry.js';
@@ -105,12 +105,29 @@ export function createLoadClient(
       ),
   };
 
+  // Check the halt once a connection is free, not when the statement is queued behind others.
+  async function queryOnPool(sql: string, params?: unknown[]): Promise<QueryResult> {
+    assertNotHalted();
+    const conn = await pool.connect();
+    // A checked-out client has no pool listener; the failed query reports the same error.
+    const onError = (): void => {};
+    conn.on('error', onError);
+    try {
+      assertNotHalted();
+      const result = await conn.query(sql, params);
+      conn.off('error', onError);
+      conn.release();
+      return result;
+    } catch (error) {
+      conn.off('error', onError);
+      conn.release(error as Error);
+      throw error;
+    }
+  }
+
   return {
     query: (sql, params) =>
-      withPgRetry(() => {
-        assertNotHalted();
-        return pool.query(sql, params);
-      }, retry).then((r) => ({ rows: r.rows })),
+      withPgRetry(() => queryOnPool(sql, params), retry).then((r) => ({ rows: r.rows })),
     async transaction(fn) {
       const conn: PoolClient = await withPgRetry(() => {
         assertNotHalted();
@@ -124,6 +141,7 @@ export function createLoadClient(
       conn.on('error', onError);
       let discard: Error | undefined;
       try {
+        assertNotHalted();
         await conn.query('BEGIN');
         const tx: SqlClient = {
           query: (sql, params) => {
@@ -132,6 +150,7 @@ export function createLoadClient(
           },
         };
         const result = await fn(tx);
+        assertNotHalted();
         await conn.query('COMMIT');
         return result;
       } catch (error) {
