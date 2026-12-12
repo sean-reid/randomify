@@ -1,3 +1,4 @@
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -60,9 +61,56 @@ async function serve(opts: {
   return { url: `http://127.0.0.1:${port}/`, written: () => written, closedEarly };
 }
 
+/** node:http server that streams `total` bytes with transfer-encoding: chunked and no Content-Length. */
+async function serveChunked(opts: {
+  total: number;
+  contentType: string;
+  body?: string;
+  status?: number;
+}): Promise<Probe> {
+  const payload = opts.body == null ? null : Buffer.from(opts.body);
+  const total = payload?.length ?? opts.total;
+  let written = 0;
+  let finish!: (early: boolean) => void;
+  const closedEarly = new Promise<boolean>((resolve) => (finish = resolve));
+  const server = createHttpServer((req, res) => {
+    sockets.add(req.socket);
+    res.writeHead(opts.status ?? 200, {
+      'content-type': opts.contentType,
+      'transfer-encoding': 'chunked',
+    });
+    const timer = setInterval(() => {
+      if (written >= total) {
+        clearInterval(timer);
+        res.end();
+        return;
+      }
+      const n = Math.min(1024, total - written);
+      written += n;
+      res.write(payload ? payload.subarray(written - n, written) : Buffer.alloc(n, 0x61));
+    }, 5);
+    res.on('error', () => undefined);
+    res.on('close', () => {
+      clearInterval(timer);
+      finish(written < total);
+    });
+  });
+  servers.push(server as unknown as Server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}/`, written: () => written, closedEarly };
+}
+
 describe('createBinaryFetch', () => {
-  it('aborts a slow oversized body long before the server finishes', async () => {
+  it('rejects a declared Content-Length over the cap before reading the body', async () => {
     const probe = await serve({ total: 200_000, contentType: 'image/webp' });
+    const res = await createBinaryFetch(4096)(probe.url);
+    await expect(res.bytes()).rejects.toBeInstanceOf(BodyTooLargeError);
+    expect(probe.written()).toBeLessThan(40_000);
+  });
+
+  it('aborts a slow chunked body with no Content-Length once it passes the cap', async () => {
+    const probe = await serveChunked({ total: 200_000, contentType: 'image/webp' });
     const res = await createBinaryFetch(4096)(probe.url);
     await expect(res.bytes()).rejects.toBeInstanceOf(BodyTooLargeError);
     expect(await probe.closedEarly).toBe(true);
@@ -75,40 +123,77 @@ describe('createBinaryFetch', () => {
     expect((await res.bytes()).length).toBe(2000);
   });
 
-  it('catches a Content-Length that understates the body', async () => {
+  it('reads only the declared length when Content-Length understates the body', async () => {
     const probe = await serve({ total: 200_000, declared: 100, contentType: 'image/webp' });
     const res = await createBinaryFetch(4096)(probe.url);
-    const outcome = await res.bytes().then(
-      (b) => b.length,
-      (e: unknown) => e,
-    );
-    // the client may stop at the declared length (100) or at the cap; it must never read the full body
-    if (typeof outcome === 'number') expect(outcome).toBeLessThanOrEqual(4096);
-    else expect(outcome).toBeInstanceOf(BodyTooLargeError);
-    expect(probe.written()).toBeLessThan(40_000);
+    expect((await res.bytes()).length).toBe(100);
   });
 
-  it('rejects a declared Content-Length over the cap before reading the body', async () => {
-    const probe = await serve({ total: 200_000, contentType: 'image/webp' });
+  it('accepts a chunked body of exactly maxBytes', async () => {
+    const probe = await serveChunked({ total: 4096, contentType: 'image/webp' });
+    const res = await createBinaryFetch(4096)(probe.url);
+    expect((await res.bytes()).length).toBe(4096);
+  });
+
+  it('rejects a chunked body of maxBytes + 1', async () => {
+    const probe = await serveChunked({ total: 4097, contentType: 'image/webp' });
     const res = await createBinaryFetch(4096)(probe.url);
     await expect(res.bytes()).rejects.toBeInstanceOf(BodyTooLargeError);
-    expect(probe.written()).toBeLessThan(40_000);
   });
 });
 
 describe('politeFetch', () => {
-  it('parses a JSON body under the cap', async () => {
-    const probe = await serve({ total: 0, contentType: 'application/json', declared: 0 });
+  it('parses a small JSON body', async () => {
+    const probe = await serveChunked({
+      total: 0,
+      contentType: 'application/json',
+      body: '{"a":1}',
+    });
     const res = await politeFetch(probe.url);
-    await expect(res.json()).rejects.toThrow(SyntaxError);
+    expect(await res.json()).toEqual({ a: 1 });
   });
 
-  it('aborts a JSON body that passes the cap', async () => {
-    const probe = await serve({ total: MAX_JSON_BYTES * 8, contentType: 'application/json' });
+  it('accepts a chunked JSON body of exactly MAX_JSON_BYTES', async () => {
+    const body = JSON.stringify('a'.repeat(MAX_JSON_BYTES - 2));
+    const probe = await serveChunked({ total: 0, contentType: 'application/json', body });
+    const res = await politeFetch(probe.url);
+    expect(await res.json()).toBe('a'.repeat(MAX_JSON_BYTES - 2));
+  });
+
+  it('rejects a chunked JSON body of MAX_JSON_BYTES + 1', async () => {
+    const body = JSON.stringify('a'.repeat(MAX_JSON_BYTES - 1));
+    const probe = await serveChunked({ total: 0, contentType: 'application/json', body });
+    const res = await politeFetch(probe.url);
+    await expect(res.json()).rejects.toBeInstanceOf(BodyTooLargeError);
+  });
+
+  it('aborts a slow chunked JSON body once it passes the cap', async () => {
+    const probe = await serveChunked({
+      total: MAX_JSON_BYTES * 8,
+      contentType: 'application/json',
+    });
     const res = await politeFetch(probe.url);
     await expect(res.json()).rejects.toBeInstanceOf(BodyTooLargeError);
     expect(await probe.closedEarly).toBe(true);
     expect(probe.written()).toBeLessThan(MAX_JSON_BYTES * 2);
+  });
+
+  it('rejects a declared JSON Content-Length over the cap', async () => {
+    const probe = await serve({ total: MAX_JSON_BYTES * 8, contentType: 'application/json' });
+    const res = await politeFetch(probe.url);
+    await expect(res.json()).rejects.toBeInstanceOf(BodyTooLargeError);
+    expect(probe.written()).toBeLessThan(MAX_JSON_BYTES * 2);
+  });
+
+  it('releases the socket of a non-ok response through discard', async () => {
+    const probe = await serveChunked({
+      total: 10_000_000,
+      contentType: 'application/json',
+      status: 429,
+    });
+    const res = await politeFetch(probe.url);
+    await res.discard?.();
+    expect(await probe.closedEarly).toBe(true);
   });
 });
 
