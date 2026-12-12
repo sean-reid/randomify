@@ -3,7 +3,14 @@ import { createServer, type Server } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillCoverThumbs } from '../corpus/cover-thumbs.js';
-import { BodyTooLargeError, MAX_JSON_BYTES, createBinaryFetch, politeFetch } from './http.js';
+import {
+  BodyTooLargeError,
+  MAX_JSON_BYTES,
+  createBinaryFetch,
+  politeFetch,
+  rateLimitedFetch,
+} from './http.js';
+import { deezerIsrcStrategy } from './platforms/deezer.js';
 
 interface Probe {
   url: string;
@@ -194,6 +201,58 @@ describe('politeFetch', () => {
     const res = await politeFetch(probe.url);
     await res.discard?.();
     expect(await probe.closedEarly).toBe(true);
+  });
+});
+
+describe('discarding non-ok JSON responses', () => {
+  it('closes the socket of a 404 from the deezer client before the body finishes', async () => {
+    const probe = await serveChunked({
+      total: 10_000_000,
+      contentType: 'application/json',
+      status: 404,
+    });
+    const strategy = deezerIsrcStrategy(() => politeFetch(probe.url));
+    await expect(strategy.run({ isrc: 'USRC17607839' } as never)).rejects.toThrow(
+      'deezer responded 404',
+    );
+    expect(await probe.closedEarly).toBe(true);
+  });
+
+  it('discards a slow 429 before rateLimitedFetch retries and returns the 200', async () => {
+    let requests = 0;
+    let slowWritten = 0;
+    let finishFirst!: (early: boolean) => void;
+    const firstClosedEarly = new Promise<boolean>((resolve) => (finishFirst = resolve));
+    const server = createHttpServer((req, res) => {
+      sockets.add(req.socket);
+      requests += 1;
+      if (requests > 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+        return;
+      }
+      res.writeHead(429, { 'content-type': 'application/json', 'transfer-encoding': 'chunked' });
+      const timer = setInterval(() => {
+        slowWritten += 1024;
+        res.write(Buffer.alloc(1024, 0x61));
+      }, 5);
+      res.on('error', () => undefined);
+      res.on('close', () => {
+        clearInterval(timer);
+        finishFirst(slowWritten < 5_000_000);
+      });
+    });
+    servers.push(server as unknown as Server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/`;
+
+    const res = await rateLimitedFetch(politeFetch, { minIntervalMs: 1, max429Retries: 1 })(url);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(requests).toBe(2);
+    expect(await firstClosedEarly).toBe(true);
+    expect(slowWritten).toBeLessThan(100_000);
   });
 });
 
