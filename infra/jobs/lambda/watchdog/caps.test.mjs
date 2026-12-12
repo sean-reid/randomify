@@ -12,21 +12,36 @@ test('familyOf drops the path and the revision', () => {
 });
 
 test('a task inside cap plus grace is left alone', () => {
-  const task = { taskDefinitionArn: arn('randomify-production-thumbs'), startedAt: startedAgo(1800_000 + GRACE_MS) };
+  const task = {
+    taskDefinitionArn: arn('randomify-production-thumbs'),
+    startedAt: startedAgo(1800_000 + GRACE_MS),
+  };
   assert.equal(isOverdue(task, caps, now), false);
 });
 
 test('a task past cap plus grace is overdue', () => {
-  const task = { taskDefinitionArn: arn('randomify-production-thumbs'), startedAt: startedAgo(1800_000 + GRACE_MS + 1) };
+  const task = {
+    taskDefinitionArn: arn('randomify-production-thumbs'),
+    startedAt: startedAgo(1800_000 + GRACE_MS + 1),
+  };
   assert.equal(isOverdue(task, caps, now), true);
 });
 
 test('each family uses its own cap', () => {
-  const task = { taskDefinitionArn: arn('randomify-production-refresh'), startedAt: startedAgo(3 * 3600_000) };
+  const task = {
+    taskDefinitionArn: arn('randomify-production-refresh'),
+    startedAt: startedAgo(3 * 3600_000),
+  };
   assert.equal(isOverdue(task, caps, now), false);
 });
 
 test('unknown families and unstarted tasks are never overdue', () => {
-  assert.equal(isOverdue({ taskDefinitionArn: arn('other'), startedAt: startedAgo(99 * 3600_000) }, caps, now), false);
-  assert.equal(isOverdue({ taskDefinitionArn: arn('randomify-production-thumbs') }, caps, now), false);
+  assert.equal(
+    isOverdue({ taskDefinitionArn: arn('other'), startedAt: startedAgo(99 * 3600_000) }, caps, now),
+    false,
+  );
+  assert.equal(
+    isOverdue({ taskDefinitionArn: arn('randomify-production-thumbs') }, caps, now),
+    false,
+  );
 });
