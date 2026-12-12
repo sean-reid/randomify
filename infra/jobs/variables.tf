@@ -29,3 +29,14 @@ variable "enabled_jobs" {
     error_message = "enabled_jobs holds a key that is not in the jobs map."
   }
 }
+
+variable "alert_email" {
+  description = "Address that receives the alert emails. Pass it with -var or a gitignored tfvars file."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
+    error_message = "alert_email must be an email address."
+  }
+}

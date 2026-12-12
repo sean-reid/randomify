@@ -55,6 +55,23 @@ data "aws_iam_policy_document" "jobs_key" {
       values   = [local.account_id]
     }
   }
+
+  statement {
+    sid       = "AlertPublishers"
+    actions   = ["kms:GenerateDataKey*", "kms:Decrypt"]
+    resources = ["*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com", "cloudwatch.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
 }
 
 resource "aws_kms_key" "jobs" {
