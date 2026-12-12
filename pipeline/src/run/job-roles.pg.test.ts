@@ -723,10 +723,25 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await as(roleUrl('job_refresh'), (c) =>
       c.query('ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO job_resolve'),
     );
+    await as(ownerUrl(), (c) =>
+      c.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} GRANT SELECT ON TABLES TO job_refresh`),
+    );
     try {
       await migrateAsOwner();
       await migrateAsOwner();
       await expectRefused('job_refresh', 'SELECT 1 FROM recording');
+      const rows = await adminQuery(
+        `SELECT DISTINCT pg_get_userbyid(d.defaclrole) || '>' || pg_get_userbyid(a.grantee) AS acl
+         FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+         WHERE a.grantee <> d.defaclrole AND pg_get_userbyid(a.grantee) LIKE 'job\\_%'
+         ORDER BY 1`,
+        DATABASE,
+      );
+      expect(rows.map((r) => r.acl)).toEqual([
+        'job_refresh>job_resolve',
+        'job_weights>job_refresh',
+        'job_weights>job_thumbs',
+      ]);
     } finally {
       await as(roleUrl('job_weights'), async (c) => {
         await c.query('ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM job_refresh');
