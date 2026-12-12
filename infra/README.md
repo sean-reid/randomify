@@ -22,7 +22,9 @@ Applying creates every SecureString parameter with a placeholder. Set the real v
 aws ssm put-parameter --overwrite --type SecureString \
   --name /randomify/production/resolve/database-url \
   --key-id alias/randomify-jobs \
-  --value 'postgresql://...'
+  --value file:///dev/stdin
 ```
+
+Paste the value, then press Ctrl-D, so it never lands in shell history or the process list.
 
 Names follow `/randomify/<environment>/<job>/<database-url|healthcheck-url|ntfy-topic>`. `tofu output secret_parameter_names` lists them.
