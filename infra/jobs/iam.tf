@@ -52,7 +52,7 @@ data "aws_iam_policy_document" "execution" {
   statement {
     sid       = "ReadSecrets"
     actions   = ["ssm:GetParameters"]
-    resources = [for name in local.secret_names : aws_ssm_parameter.secret["${each.key}/${name}"].arn]
+    resources = [for id, _ in local.job_secrets[each.key] : aws_ssm_parameter.secret["${each.key}/${id}"].arn]
   }
 
   statement {

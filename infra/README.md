@@ -24,7 +24,7 @@ The bootstrap state stays local and is not backed up. If it is lost, run `tofu i
 
 ## Setting a secret
 
-Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <job>` instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
+Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <role>` instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
 
 ```sh
 read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type SecureString \
@@ -33,7 +33,7 @@ read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type 
   --value file:///dev/stdin; unset VALUE
 ```
 
-Names follow `/randomify/<environment>/<job>/<database-url|healthcheck-url|ntfy-topic>`. `tofu output secret_parameter_names` lists them.
+Names follow `/randomify/<environment>/<job>/<healthcheck-url|ntfy-topic>` and `/randomify/<environment>/<role>/database-url`, where the role is the job's own, or each of refresh, resolve, weights and thumbs for a load. `tofu output secret_parameter_names` lists them.
 
 ## DNS firewall
 
