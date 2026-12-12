@@ -103,6 +103,20 @@ locals {
       paths    = { event = "$.detail.eventName", who = "$.detail.userIdentity.arn", ip = "$.detail.sourceIPAddress" }
       template = "\"Network change <event> by <who> from <ip>\""
     }
+
+    root-signin = {
+      description = "Root console sign-in, forwarded from ${local.global_region}"
+      pattern     = local.global_event_patterns["root-signin"]
+      paths       = { who = "$.detail.userIdentity.arn", ip = "$.detail.sourceIPAddress", time = "$.time" }
+      template    = "\"Root console sign-in by <who> from <ip> at <time>\""
+    }
+
+    iam-change = {
+      description = "IAM change, forwarded from ${local.global_region}"
+      pattern     = local.global_event_patterns["iam-change"]
+      paths       = { event = "$.detail.eventName", who = "$.detail.userIdentity.arn", ip = "$.detail.sourceIPAddress", time = "$.time" }
+      template    = "\"IAM change <event> by <who> from <ip> at <time>\""
+    }
   }
 }
 
