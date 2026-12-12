@@ -10,4 +10,10 @@
 **/dist
 **/.turbo
 **/*.tsbuildinfo
-pipeline/data
+**/.env*
+**/.dev.vars*
+**/data
+**/dumps
+**/coverage
+**/*.duckdb*
+**/*.parquet
