@@ -13,8 +13,8 @@ export function stepUrlVariable(step: LoadStep): string {
 }
 
 /**
- * Run every load step in order, each with DATABASE_URL set to its own role's
- * URL. All URLs are checked before the first step starts. A step that finds
+ * Run every load step in order, each seeing only its own role's URL, as
+ * DATABASE_URL. All URLs are checked before the first step starts. A step that finds
  * its lock held is passed over; a stopped step ends the load.
  */
 export async function runLoad(
@@ -23,11 +23,14 @@ export async function runLoad(
   steps: Readonly<Record<LoadStep, StepRunner>>,
 ): Promise<JobResult> {
   const urls = LOAD_STEPS.map((step) => requireEnv(env, stepUrlVariable(step)));
+  const shared = Object.fromEntries(
+    Object.entries(env).filter(([name]) => !name.startsWith('DATABASE_URL')),
+  );
   let ran = false;
   for (const [i, step] of LOAD_STEPS.entries()) {
     if (runtime.signal?.aborted) return 'stopped';
     console.log(`load: ${step}`);
-    const result = await steps[step]({ ...env, DATABASE_URL: urls[i] }, runtime);
+    const result = await steps[step]({ ...shared, DATABASE_URL: urls[i] }, runtime);
     if (result === 'stopped') return 'stopped';
     if (result === 'done') ran = true;
   }

@@ -11,6 +11,7 @@ import {
   type LoadStep,
   type StepRunner,
 } from './load-job.js';
+import { parameterName, ROTATE_JOBS } from './rotate-role.js';
 
 const URLS: Env = {
   DATABASE_URL_REFRESH: 'postgres://refresh',
@@ -49,6 +50,11 @@ describe('runLoad', () => {
       ['thumbs', 'postgres://thumbs'],
     ]);
     expect(calls[0]!.env.MB_CANDIDATE_LIMIT).toBe('1000');
+    for (const { env } of calls) {
+      expect(Object.keys(env).filter((k) => k.startsWith('DATABASE_URL'))).toEqual([
+        'DATABASE_URL',
+      ]);
+    }
   });
 
   it('checks every URL before the first step runs', async () => {
@@ -106,6 +112,9 @@ describe('the scheduled jobs in infra/jobs', () => {
     const roles = /load_roles\s*=\s*\[([^\]]*)\]/.exec(locals)?.[1];
     expect(roles && [...roles.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual([...LOAD_STEPS]);
     expect(locals).toContain('"DATABASE_URL_${upper(role)}"');
+    expect(locals).toContain('"/randomify/${job.environment}/${role}/database-url"');
+    expect([...ROTATE_JOBS].sort()).toEqual([...LOAD_STEPS].sort());
+    expect(parameterName('dev', 'thumbs')).toBe('/randomify/dev/thumbs/database-url');
     for (const step of LOAD_STEPS) {
       expect(stepUrlVariable(step)).toBe(`DATABASE_URL_${step.toUpperCase()}`);
     }
