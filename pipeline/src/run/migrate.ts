@@ -6,11 +6,11 @@ import { exitCodeFor, migrate } from './migrate-schema.js';
  * Apply the corpus, backlog, and cache schema plus the cover-thumb index.
  * Idempotent and serialised: a concurrent run waits up to 30 minutes for the
  * lock. Run it as the database owner before the jobs, and after any release
- * that changes the schema. Exits 3 when only the cover-thumb index failed.
+ * that changes the schema. Exits 3 when only the cover-thumb index failed, and 4 when only the job roles failed.
  *
  * DATABASE_URL  Postgres connection string for the corpus
  * API_ROLE      role the web API connects as; it keeps SELECT on the corpus and the
- *               rebuilt weight tables. Unset skips those grants with a warning.
+ *               rebuilt weight tables. Unset skips the weights setup with a warning.
  */
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
