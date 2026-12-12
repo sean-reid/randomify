@@ -1,5 +1,13 @@
-name = "randomify-web"
-pages_build_output_dir = ".svelte-kit/cloudflare"
+name = "randomify-web-dev"
 compatibility_date = "2025-06-01"
-# SvelteKit's Cloudflare adapter pulls in node:async_hooks.
 compatibility_flags = ["nodejs_compat"]
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[env.staging]
+name = "randomify-web-staging"
+
+[env.production]
+name = "randomify-web-production"
