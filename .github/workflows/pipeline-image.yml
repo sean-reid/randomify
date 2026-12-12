@@ -41,7 +41,7 @@ jobs:
           out=$(docker run --rm randomify-pipeline:ci 2>&1) || code=$?
           echo "$out"
           test "$code" -eq 2
-          echo "$out" | grep -qx 'usage: job <refresh|resolve|weights|thumbs>'
+          echo "$out" | grep -qx 'usage: job <refresh|resolve|weights|thumbs|load>'
           echo "$out" | grep -q '"outcome":"usage","exitCode":2'
 
       - name: Smoke test, job without a database
