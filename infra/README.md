@@ -1,6 +1,6 @@
 # Infrastructure
 
-OpenTofu for the AWS side of the pipeline jobs, in account 559650868504, region us-west-2.
+OpenTofu for the AWS side of the pipeline jobs, in account 559650868504, region us-west-2 (plus the us-east-1 EventBridge rules that forward root sign-ins and IAM changes).
 
 ## Prerequisites
 

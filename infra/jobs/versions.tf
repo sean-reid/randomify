@@ -55,3 +55,17 @@ provider "aws" {
     }
   }
 }
+
+provider "aws" {
+  alias               = "us_east_1"
+  region              = local.global_region
+  allowed_account_ids = [local.account_id]
+
+  default_tags {
+    tags = {
+      project    = "randomify"
+      managed-by = "opentofu"
+      root       = "jobs"
+    }
+  }
+}
