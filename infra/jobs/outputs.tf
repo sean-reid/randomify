@@ -25,3 +25,11 @@ output "log_group_names" {
 output "secret_parameter_names" {
   value = [for secret in aws_ssm_parameter.secret : secret.name]
 }
+
+output "task_definition_arns" {
+  value = { for key, task in aws_ecs_task_definition.job : key => task.arn }
+}
+
+output "schedule_states" {
+  value = { for key, schedule in aws_scheduler_schedule.job : key => schedule.state }
+}
