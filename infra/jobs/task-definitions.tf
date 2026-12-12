@@ -42,9 +42,12 @@ resource "aws_ecs_task_definition" "job" {
     user                   = "65532"
     readonlyRootFilesystem = true
     stopTimeout            = 120
+    portMappings           = []
+    systemControls         = []
+    volumesFrom            = []
 
     linuxParameters = {
-      capabilities       = { drop = ["ALL"] }
+      capabilities       = { add = [], drop = ["ALL"] }
       initProcessEnabled = true
     }
 
