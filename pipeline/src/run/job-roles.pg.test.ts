@@ -630,6 +630,25 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     expect(clean).toEqual([]);
   });
 
+  it('removes per-database settings a managed role set for itself', async () => {
+    for (const role of [API, 'job_thumbs'] as const) {
+      await as(roleUrl(role), (c) =>
+        c.query(`ALTER ROLE ${role} IN DATABASE ${DATABASE} SET statement_timeout = 0`),
+      );
+      const { rows } = await as(roleUrl(role), (c) => c.query('SHOW statement_timeout'));
+      expect(rows[0]).toEqual({ statement_timeout: '0' });
+    }
+    await migrateAsOwner();
+    for (const role of [API, 'job_thumbs'] as const) {
+      const { rows } = await as(roleUrl(role), (c) => c.query('SHOW statement_timeout'));
+      expect(rows[0], role).toEqual({ statement_timeout: ROLE_SETTINGS[role].statementTimeout });
+    }
+    const left = await adminQuery(
+      'SELECT count(*)::int AS n FROM pg_db_role_setting WHERE setdatabase <> 0',
+    );
+    expect(left[0]!.n).toBe(0);
+  });
+
   it('issues no DDL or grant statement when migrate reruns', async () => {
     const seen: string[] = [];
     await as(ownerUrl(), (c) =>

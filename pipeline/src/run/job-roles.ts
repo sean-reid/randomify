@@ -31,7 +31,7 @@ interface RoleSettings {
   idleInTransactionTimeout: string;
 }
 
-/** Per-role limits, applied with ALTER ROLE. */
+/** Per-role defaults, applied with ALTER ROLE. A session can still SET its own values. */
 export const ROLE_SETTINGS: Record<ManagedRole, RoleSettings> = {
   api_reader: { connectionLimit: 30, statementTimeout: '15s', idleInTransactionTimeout: '10s' },
   job_refresh: { connectionLimit: 3, statementTimeout: '5min', idleInTransactionTimeout: '30s' },

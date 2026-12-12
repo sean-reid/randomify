@@ -77,6 +77,21 @@ async function planRoles(client: SqlClient): Promise<string[]> {
   return statements;
 }
 
+/** A per-database setting overrides the role-wide one, and a role may set it for itself, so none are kept. */
+async function planDatabaseSettings(client: SqlClient): Promise<string[]> {
+  const { rows } = await client.query(
+    `SELECT quote_ident(r.rolname) AS role
+     FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+     WHERE r.rolname = ANY($1) AND s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+     ORDER BY 1`,
+    [[...MANAGED_ROLE_NAMES]],
+  );
+  const db = String(
+    (await client.query('SELECT quote_ident(current_database()) AS db')).rows[0]!.db,
+  );
+  return rows.map((r) => `ALTER ROLE ${String(r.role)} IN DATABASE ${db} RESET ALL`);
+}
+
 /** Managed roles belong to nothing: any role granted to one is revoked. */
 async function planMemberships(client: SqlClient): Promise<string[]> {
   const { rows } = await client.query(
@@ -428,6 +443,7 @@ export async function applyJobRoles(
     await assertApiRoleIsNotOwner(tx);
 
     await run(tx, await planRoles(tx));
+    await run(tx, await planDatabaseSettings(tx));
     await assertOwnerOutsideApiRole(tx);
     await run(tx, await planMemberships(tx));
     await run(tx, await planDefaultPrivilegeCleanup(tx));
