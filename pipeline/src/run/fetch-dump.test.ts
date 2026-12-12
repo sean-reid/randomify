@@ -186,6 +186,22 @@ describe('fetchDump', () => {
     expect(await readdir(outDir)).toEqual([]);
   });
 
+  it('stops mid-body when aborted, removes the part file, and lets a later fetch run', async () => {
+    const body = ARCHIVES[CORE]!;
+    const { run, outDir } = await setup({
+      extra: { [`/${DUMP}/${CORE}`]: { stallAfter: 50_000, body } },
+    });
+    const controller = new AbortController();
+    const fetching = run({ signal: controller.signal });
+    for (let i = 0; i < 100 && !(await readdir(outDir)).includes(`${CORE}.part`); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    controller.abort();
+    await expect(fetching).rejects.toThrow();
+    expect(await readdir(outDir)).toEqual([]);
+    await expect(run({ archives: [DERIVED] })).resolves.toMatchObject({ dump: DUMP });
+  });
+
   describe('signature failures stop before any archive request', () => {
     it('SHA256SUMS tampered after signing', async () => {
       const tampered = { ...ARCHIVES, [CORE]: Buffer.from('evil') };
