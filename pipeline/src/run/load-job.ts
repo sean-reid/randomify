@@ -1,4 +1,4 @@
-import { requireEnv, type Env } from './env.js';
+import { ConfigError, requireEnv, type Env } from './env.js';
 import type { JobResult, JobRuntime } from './job-types.js';
 
 /** The steps of the dev and staging load, in order; each connects as its own role. */
@@ -22,7 +22,13 @@ export async function runLoad(
   runtime: JobRuntime,
   steps: Readonly<Record<LoadStep, StepRunner>>,
 ): Promise<JobResult> {
-  const urls = LOAD_STEPS.map((step) => requireEnv(env, stepUrlVariable(step)));
+  const urls = LOAD_STEPS.map((step) => {
+    const name = stepUrlVariable(step);
+    const url = requireEnv(env, name);
+    // The message names the variable only: the value holds a password.
+    if (!URL.canParse(url)) throw new ConfigError(`${name} is not a valid URL`);
+    return url;
+  });
   const shared = Object.fromEntries(
     Object.entries(env).filter(([name]) => !name.startsWith('DATABASE_URL')),
   );

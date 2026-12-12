@@ -64,6 +64,15 @@ describe('runLoad', () => {
     expect(calls).toEqual([]);
   });
 
+  it('refuses a malformed URL without printing it, before any step runs', async () => {
+    const { calls, runners } = steps();
+    const bad = { ...URLS, DATABASE_URL_WEIGHTS: 'not a url s3cret' };
+    const failure = runLoad(bad, {}, runners);
+    await expect(failure).rejects.toThrow('DATABASE_URL_WEIGHTS is not a valid URL');
+    await expect(failure).rejects.not.toThrow(/s3cret/);
+    expect(calls).toEqual([]);
+  });
+
   it('passes over a step whose lock is held', async () => {
     const { calls, runners } = steps({ refresh: 'skipped' });
     await expect(runLoad(URLS, {}, runners)).resolves.toBe('done');
@@ -113,6 +122,12 @@ describe('the scheduled jobs in infra/jobs', () => {
     expect(roles && [...roles.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual([...LOAD_STEPS]);
     expect(locals).toContain('"DATABASE_URL_${upper(role)}"');
     expect(locals).toContain('"/randomify/${job.environment}/${role}/database-url"');
+    const tasks = readFileSync(
+      fileURLToPath(new URL('../../../infra/jobs/task-definitions.tf', import.meta.url)),
+      'utf8',
+    );
+    expect(tasks).toContain('for id, secret in local.job_secrets[each.key]');
+    expect(tasks).toContain('name = secret.variable');
     expect([...ROTATE_JOBS].sort()).toEqual([...LOAD_STEPS].sort());
     expect(parameterName('dev', 'thumbs')).toBe('/randomify/dev/thumbs/database-url');
     for (const step of LOAD_STEPS) {
