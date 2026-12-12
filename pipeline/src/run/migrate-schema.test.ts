@@ -5,7 +5,7 @@ import { fillCoverThumbs } from '../corpus/cover-thumbs.js';
 import { applySchema, type SqlClient } from '../corpus/export.js';
 import { CORPUS_TABLES } from '../corpus/schema.js';
 import { populateBacklog } from './backlog.js';
-import { migrate } from './migrate-schema.js';
+import { EXIT_INDEX_FAILED, IndexBuildError, exitCodeFor, migrate } from './migrate-schema.js';
 import { rebuildWeights } from './rebuild-weights.js';
 import { resolveBacklog } from './resolve-backlog.js';
 
@@ -158,6 +158,25 @@ describe('jobs against an unmigrated database', () => {
        WHERE table_name = 'recording_backlog' AND column_name = 'streaming_links'`,
     );
     expect(cols.rows).toHaveLength(1);
+  });
+});
+
+describe('migrate exit codes', () => {
+  it('maps an index build failure to a distinct code and anything else to 1', async () => {
+    const db = new PGlite();
+    const failing: SqlClient = {
+      query: (sql, params) =>
+        /CONCURRENTLY/i.test(sql) ? Promise.reject(new Error('boom')) : db.query(sql, params),
+    };
+    const indexError = await migrate(client(db), failing).catch((e: unknown) => e);
+    expect(indexError).toBeInstanceOf(IndexBuildError);
+    expect(exitCodeFor(indexError)).toBe(EXIT_INDEX_FAILED);
+    expect(EXIT_INDEX_FAILED).toBe(3);
+
+    const schemaError = await migrate({ query: () => Promise.reject(new Error('down')) }).catch(
+      (e: unknown) => e,
+    );
+    expect(exitCodeFor(schemaError)).toBe(1);
   });
 });
 
