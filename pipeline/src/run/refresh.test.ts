@@ -40,7 +40,11 @@ afterEach(async () => {
   await rm(parent, { recursive: true, force: true });
 });
 
-async function start(core: readonly string[], lock = true) {
+async function start(
+  core: readonly string[],
+  lock = true,
+  derived: readonly string[] = DERIVED_TABLES,
+) {
   pg = await startFakeServer((_conn, sql) =>
     sql.includes('pg_try_advisory_lock') ? locked(lock) : 'ok',
   );
@@ -48,7 +52,7 @@ async function start(core: readonly string[], lock = true) {
     DUMP,
     {
       'mbdump.tar.bz2': bzip2(await tarBytes(members(core))),
-      'mbdump-derived.tar.bz2': bzip2(await tarBytes(members(DERIVED_TABLES))),
+      'mbdump-derived.tar.bz2': bzip2(await tarBytes(members(derived))),
     },
     keys,
   );
@@ -78,6 +82,20 @@ describe('runRefresh', () => {
     const opts = await start(CORE_TABLES.filter((t) => t !== 'recording'));
     await expect(runRefresh(opts)).rejects.toThrow(/missing recording/);
     expect(archiveRequests()).toEqual([`/${DUMP}/mbdump.tar.bz2`]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('fails and removes the scratch when a derived table is missing', async () => {
+    const opts = await start(
+      CORE_TABLES,
+      true,
+      DERIVED_TABLES.filter((t) => t !== 'tag'),
+    );
+    await expect(runRefresh(opts)).rejects.toThrow(/missing tag/);
+    expect(archiveRequests()).toEqual([
+      `/${DUMP}/mbdump.tar.bz2`,
+      `/${DUMP}/mbdump-derived.tar.bz2`,
+    ]);
     await expect(stat(scratch)).rejects.toThrow();
   });
 
@@ -141,7 +159,12 @@ describe('refreshConfig', () => {
         MB_CANDIDATE_LIMIT: '1000',
         MB_DUMP: DUMP,
       }),
-    ).toEqual({ databaseUrl: 'postgres://x', scratchDir: '/tmp/r', candidateLimit: 1000, dump: DUMP });
+    ).toEqual({
+      databaseUrl: 'postgres://x',
+      scratchDir: '/tmp/r',
+      candidateLimit: 1000,
+      dump: DUMP,
+    });
   });
 
   it('requires DATABASE_URL', () => {

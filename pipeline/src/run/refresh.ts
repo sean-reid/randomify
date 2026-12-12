@@ -26,7 +26,7 @@ export const CORE_TABLES = [
   'url',
 ] as const;
 
-/** Year and tag votes come from the derived dump; the backlog tolerates their absence. */
+/** Year and tag votes, from the derived dump. */
 export const DERIVED_TABLES = ['release_group_meta', 'tag', 'release_group_tag'] as const;
 
 export interface RunRefreshOptions {
@@ -66,39 +66,44 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
   const { signal } = opts;
   let result: RunRefreshResult | null = null;
 
-  await withJobLock(opts.databaseUrl, 'refresh', async () => {
-    try {
-      await rm(scratch, { recursive: true, force: true });
-      await mkdir(scratch, { recursive: true, mode: 0o700 });
-      signal?.throwIfAborted();
+  await withJobLock(
+    opts.databaseUrl,
+    'refresh',
+    async () => {
+      try {
+        await rm(scratch, { recursive: true, force: true });
+        await mkdir(scratch, { recursive: true, mode: 0o700 });
+        signal?.throwIfAborted();
 
-      const fetchOne = (archive: string, dump?: string) =>
-        fetchDump({
-          ...opts.fetch,
-          outDir: scratch,
-          archives: [archive],
-          ...(dump ? { dump } : {}),
-          ...(signal ? { signal } : {}),
-          onDump: (name) => console.log(`dump ${name}`),
+        const fetchOne = (archive: string, dump?: string) =>
+          fetchDump({
+            ...opts.fetch,
+            outDir: scratch,
+            archives: [archive],
+            ...(dump ? { dump } : {}),
+            ...(signal ? { signal } : {}),
+            onDump: (name) => console.log(`dump ${name}`),
+          });
+
+        const core = await fetchOne(CORE_ARCHIVE, opts.dump);
+        await extractAndDrop(core.files[CORE_ARCHIVE]!, scratch, CORE_TABLES, signal);
+
+        const derived = await fetchOne(DERIVED_ARCHIVE, core.dump);
+        await extractAndDrop(derived.files[DERIVED_ARCHIVE]!, scratch, DERIVED_TABLES, signal);
+
+        signal?.throwIfAborted();
+        const backlog = await rebuildBacklog({
+          dumpDir: join(scratch, 'mbdump'),
+          databaseUrl: opts.databaseUrl,
+          candidateLimit: opts.candidateLimit,
         });
-
-      const core = await fetchOne(CORE_ARCHIVE, opts.dump);
-      await extractAndDrop(core.files[CORE_ARCHIVE]!, scratch, CORE_TABLES, [], signal);
-
-      const derived = await fetchOne(DERIVED_ARCHIVE, core.dump);
-      await extractAndDrop(derived.files[DERIVED_ARCHIVE]!, scratch, [], DERIVED_TABLES, signal);
-
-      signal?.throwIfAborted();
-      const backlog = await rebuildBacklog({
-        dumpDir: join(scratch, 'mbdump'),
-        databaseUrl: opts.databaseUrl,
-        candidateLimit: opts.candidateLimit,
-      });
-      result = { dump: core.dump, ...backlog };
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
-  }, opts.onLost ? { onLost: opts.onLost } : {});
+        result = { dump: core.dump, ...backlog };
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
+    opts.onLost ? { onLost: opts.onLost } : {},
+  );
   return result;
 }
 
@@ -106,11 +111,10 @@ async function extractAndDrop(
   archive: string,
   outDir: string,
   required: readonly string[],
-  optional: readonly string[],
   signal: AbortSignal | undefined,
 ): Promise<void> {
   try {
-    await extractDump({ archive, outDir, required, optional, ...(signal ? { signal } : {}) });
+    await extractDump({ archive, outDir, required, ...(signal ? { signal } : {}) });
   } finally {
     await rm(archive, { force: true });
   }

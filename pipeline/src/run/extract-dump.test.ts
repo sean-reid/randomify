@@ -45,8 +45,7 @@ describe('extractDump', () => {
     const written = await extractDump({
       archive,
       outDir,
-      required: ['recording', 'artist'],
-      optional: ['tag', 'url'],
+      required: ['recording', 'artist', 'tag'],
     });
     expect(written.sort()).toEqual(['artist', 'recording', 'tag']);
     expect(await readdir(join(outDir, 'mbdump'))).toEqual(['artist', 'recording', 'tag']);
@@ -121,15 +120,12 @@ describe('extractDump', () => {
     expect(await leftovers()).toEqual([]);
   });
 
-  it('fails when a required member is missing, and tolerates a missing optional one', async () => {
+  it('fails when a required member is missing', async () => {
     await write([{ name: 'mbdump/recording', data: 'x\n' }]);
     await expect(
       extractDump({ archive, outDir, required: ['recording', 'artist'] }),
     ).rejects.toThrow(/missing artist/);
     expect(await leftovers()).toEqual([]);
-    expect(
-      await extractDump({ archive, outDir, required: ['recording'], optional: ['tag'] }),
-    ).toEqual(['recording']);
   });
 
   it('rejects table names outside [a-z_]', async () => {

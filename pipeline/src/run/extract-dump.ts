@@ -16,8 +16,6 @@ export interface ExtractDumpOptions {
   outDir: string;
   /** Table names to extract from mbdump/; extraction fails if one is absent. */
   required: readonly string[];
-  /** Table names to extract when present. */
-  optional?: readonly string[];
   signal?: AbortSignal;
 }
 
@@ -72,10 +70,8 @@ async function ensureDir(path: string): Promise<void> {
  * Any refusal or decode error removes what this call created.
  */
 export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
-  const optional = opts.optional ?? [];
   checkTables(opts.required);
-  checkTables(optional);
-  const wanted = new Set([...opts.required, ...optional]);
+  const wanted = new Set(opts.required);
   const dir = join(opts.outDir, MEMBER_DIR);
   await mkdir(opts.outDir, { recursive: true });
   await ensureDir(dir);
