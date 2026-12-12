@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SqlClient } from '../corpus/export.js';
@@ -182,6 +183,20 @@ async function apiCanRead(): Promise<void> {
     const message = await refused(urlFor(API, PASSWORD), `SELECT 1 FROM ${table} LIMIT 1`);
     expect(message, `${API} reading ${table}`).toBe('ALLOWED');
   }
+}
+
+const MIGRATE_CLI = new URL('../../dist/run/migrate.js', import.meta.url).pathname;
+
+/** The real migrate CLI against `url`, as the laptop's cron or an operator runs it. */
+function runMigrate(
+  url: string,
+  ...args: string[]
+): { status: number | null; out: string; err: string } {
+  const r = spawnSync(process.execPath, [MIGRATE_CLI, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, DATABASE_URL: url },
+  });
+  return { status: r.status, out: r.stdout, err: r.stderr };
 }
 
 const API_SOURCE = new URL('../../../apps/api/src/postgres-corpus.ts', import.meta.url);
@@ -573,6 +588,48 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await apiCanRead();
   });
 
+  it('reports what job_weights does to the API role on its own tables and still repairs everything else', async () => {
+    await asJob('job_weights', 'weights', async (c) => {
+      await rebuildWeights(c);
+    });
+    await as(roleUrl('job_weights'), async (c) => {
+      await c.query(`REVOKE SELECT ON weights.facet_value FROM ${API}`);
+      await c.query(`GRANT INSERT, TRUNCATE ON weights.sample_recording TO ${API}`);
+      await c.query(
+        `ALTER DEFAULT PRIVILEGES IN SCHEMA weights_next GRANT UPDATE ON TABLES TO ${API}`,
+      );
+    });
+    await adminQuery('GRANT SELECT ON recording TO job_refresh', DATABASE);
+    const warnings: string[] = [];
+    try {
+      await as(ownerUrl(), (c) =>
+        migrate(c, c, { handOffWeights: true, warn: (m) => warnings.push(m) }),
+      );
+      expect(warnings).toEqual(
+        expect.arrayContaining([
+          `${API} cannot read weights.facet_value`,
+          `${API} holds INSERT on weights.sample_recording`,
+          `${API} holds TRUNCATE on weights.sample_recording`,
+          expect.stringMatching(/job_weights grants UPDATE on new tables in weights_next/),
+        ]),
+      );
+      await expectRefused('job_refresh', 'SELECT 1 FROM recording');
+    } finally {
+      await as(roleUrl('job_weights'), async (c) => {
+        await c.query(`GRANT SELECT ON weights.facet_value TO ${API}`);
+        await c.query(`REVOKE INSERT, TRUNCATE ON weights.sample_recording FROM ${API}`);
+        await c.query(
+          `ALTER DEFAULT PRIVILEGES IN SCHEMA weights_next REVOKE UPDATE ON TABLES FROM ${API}`,
+        );
+      });
+    }
+    const clean: string[] = [];
+    await as(ownerUrl(), (c) =>
+      migrate(c, c, { handOffWeights: true, warn: (m) => clean.push(m) }),
+    );
+    expect(clean).toEqual([]);
+  });
+
   it('issues no DDL or grant statement when migrate reruns', async () => {
     const seen: string[] = [];
     await as(ownerUrl(), (c) =>
@@ -704,8 +761,16 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await adminQuery(`CREATE DATABASE ${UNSET_DATABASE} OWNER ${OWNER}`);
     const url = urlFor(OWNER, PASSWORD, UNSET_DATABASE);
     const apiHere = urlFor(API, PASSWORD, UNSET_DATABASE);
-    const plain = (): Promise<void> => as(url, (c) => migrate(c, c, {}));
-    const handOff = (): Promise<void> => as(url, (c) => migrate(c, c, { handOffWeights: true }));
+    const plain = (handoff: 'not started' | 'done'): void => {
+      const r = runMigrate(url);
+      expect(r.status, r.err).toBe(0);
+      expect(r.out).toContain(`weights handoff: ${handoff}`);
+    };
+    const handOff = (): void => {
+      const r = runMigrate(url, '--hand-off-weights');
+      expect(r.status, r.err).toBe(0);
+      expect(r.out).toContain('weights handoff: done');
+    };
     const where = async (schema: string): Promise<number> =>
       Number(
         (
@@ -739,15 +804,15 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       await rebuildWeights(c);
     });
 
-    await plain();
-    await plain();
+    plain('not started');
+    plain('not started');
     expect(await where('public')).toBe(6);
     expect(await where('weights')).toBe(0);
     expect(await unreadable()).toEqual([]);
     await exerciseApi(apiHere);
     await as(url, (c) => rebuildWeights(c));
 
-    await handOff();
+    handOff();
     expect(await where('public')).toBe(0);
     expect(await where('weights')).toBe(6);
     expect(await unreadable()).toEqual([]);
@@ -778,6 +843,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     );
     expect(seen.filter((q) => /^\s*(CREATE|ALTER|DROP|GRANT|REVOKE)\b/i.test(q))).toEqual([]);
     expect(await where('weights')).toBe(6);
+    plain('done');
     await exerciseApi(apiHere);
   });
 

@@ -1,6 +1,7 @@
 import { createLoadClient } from './db.js';
 import { withJobLock } from './job-lock.js';
 import { exitCodeFor, migrate } from './migrate-schema.js';
+import { weightsHandedOff } from './weights-handoff.js';
 
 /**
  * Apply the corpus, backlog, and cache schema plus the cover-thumb index.
@@ -15,6 +16,15 @@ import { exitCodeFor, migrate } from './migrate-schema.js';
  *                     take the tables from an API that still connects as the owner; once it
  *                     has happened every run maintains it.
  */
+const USAGE = 'usage: migrate [--hand-off-weights]';
+const args = process.argv.slice(2);
+const unknown = args.filter((a) => a !== '--hand-off-weights');
+if (unknown.length > 0) {
+  console.error(`unknown argument ${unknown.join(' ')}\n${USAGE}`);
+  process.exit(2);
+}
+const handOffWeights = args.length > 0;
+
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
   console.error('DATABASE_URL is required');
@@ -38,9 +48,17 @@ try {
       });
       try {
         await migrate(client, indexClient, {
-          handOffWeights: process.argv.includes('--hand-off-weights'),
+          handOffWeights,
+          warn: (message) => console.error(`warning: ${message}`),
         });
         console.log('schema is up to date');
+        console.log(
+          (await weightsHandedOff(client))
+            ? 'weights handoff: done'
+            : handOffWeights
+              ? 'weights handoff: requested but not done'
+              : 'weights handoff: not started',
+        );
       } finally {
         await Promise.allSettled([client.close(), indexClient.close()]);
       }

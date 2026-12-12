@@ -5,6 +5,7 @@ import {
   MANAGED_ROLE_NAMES,
   ROLE_SETTINGS,
   TABLE_GRANTS,
+  SCRATCH_SCHEMA,
   WEIGHTS_SCHEMA,
   type Grant,
   type JobRole,
@@ -15,6 +16,8 @@ import { flag, planApiSearchPath, planHandoff, weightsHandedOff } from './weight
 export interface JobRolesOptions {
   /** Start the weights handoff. Once it has happened every run maintains it, with or without this. */
   handOffWeights?: boolean;
+  /** Receives each difference found on objects job_weights owns, which the run reports and does not fail on. */
+  warn?: (message: string) => void;
 }
 
 const WEIGHTS_ROLE: JobRole = 'job_weights';
@@ -292,41 +295,87 @@ async function verifyEffective(client: SqlClient): Promise<void> {
   }
 }
 
-/** The API role reads the handed-off weight tables and creates nothing outside job_weights' own schemas, which the owner cannot change. */
+const WRITE_PRIVILEGES =
+  "('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')";
+
+async function findings(
+  client: SqlClient,
+  sql: string,
+  params: unknown[],
+  message: (row: Record<string, unknown>) => string,
+): Promise<string[]> {
+  return (await client.query(sql, params)).rows.map(message);
+}
+
+/**
+ * The API role creates nothing outside job_weights' own schemas and has no
+ * database CREATE or TEMPORARY. The owner controls all of that, so a
+ * difference fails the run.
+ */
 async function verifyApiReader(client: SqlClient): Promise<void> {
-  const problems: string[] = [];
-  const check = async (
-    sql: string,
-    params: unknown[],
-    message: (row: Record<string, unknown>) => string,
-  ) => {
-    const { rows } = await client.query(sql, params);
-    for (const row of rows) problems.push(message(row));
-  };
-  await check(
-    `SELECT c.relname AS what FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = $2 AND c.relname = ANY($3) AND c.relkind IN ('r', 'p')
-       AND NOT (has_table_privilege($1, c.oid, 'SELECT') AND has_schema_privilege($1, n.oid, 'USAGE'))`,
-    [API_ROLE, WEIGHTS_SCHEMA, [...WEIGHT_TABLES]],
-    (r) => `${API_ROLE} cannot read ${WEIGHTS_SCHEMA}.${String(r.what)}`,
-  );
-  await check(
-    `SELECT nspname AS what FROM pg_namespace
-     WHERE has_schema_privilege($1, oid, 'CREATE') AND pg_get_userbyid(nspowner) <> $2`,
-    [API_ROLE, WEIGHTS_ROLE],
-    (r) => `${API_ROLE} can create in schema ${String(r.what)}`,
-  );
-  await check(
-    `SELECT current_database() AS what WHERE has_database_privilege($1, current_database(), 'CREATE')
-       OR has_database_privilege($1, current_database(), 'TEMPORARY')`,
-    [API_ROLE],
-    (r) => `${API_ROLE} can create or use temporary objects in ${String(r.what)}`,
-  );
+  const problems = [
+    ...(await findings(
+      client,
+      `SELECT nspname AS what FROM pg_namespace
+       WHERE has_schema_privilege($1, oid, 'CREATE') AND pg_get_userbyid(nspowner) <> $2`,
+      [API_ROLE, WEIGHTS_ROLE],
+      (r) => `${API_ROLE} can create in schema ${String(r.what)}`,
+    )),
+    ...(await findings(
+      client,
+      `SELECT current_database() AS what WHERE has_database_privilege($1, current_database(), 'CREATE')
+         OR has_database_privilege($1, current_database(), 'TEMPORARY')`,
+      [API_ROLE],
+      (r) => `${API_ROLE} can create or use temporary objects in ${String(r.what)}`,
+    )),
+  ];
   if (problems.length > 0) {
     throw new Error(
       `${API_ROLE} privileges differ from the grant table:\n  ${problems.join('\n  ')}`,
     );
   }
+}
+
+/**
+ * What the API role holds on objects job_weights owns. The owner cannot repair
+ * these without acting as job_weights, so a difference is reported and the run
+ * carries on: failing here would block every other repair.
+ */
+async function auditApiReaderWeights(client: SqlClient): Promise<string[]> {
+  return [
+    ...(await findings(
+      client,
+      `SELECT c.relname AS what FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $2 AND c.relname = ANY($3) AND c.relkind IN ('r', 'p')
+         AND NOT (has_table_privilege($1, c.oid, 'SELECT') AND has_schema_privilege($1, n.oid, 'USAGE'))`,
+      [API_ROLE, WEIGHTS_SCHEMA, [...WEIGHT_TABLES]],
+      (r) => `${API_ROLE} cannot read ${WEIGHTS_SCHEMA}.${String(r.what)}`,
+    )),
+    ...(await findings(
+      client,
+      `SELECT n.nspname || '.' || c.relname AS what, p.priv FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         CROSS JOIN (VALUES ${WRITE_PRIVILEGES}) p(priv)
+       WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p') AND has_table_privilege($1, c.oid, p.priv)
+       ORDER BY 1, 2`,
+      [API_ROLE, [WEIGHTS_SCHEMA, SCRATCH_SCHEMA]],
+      (r) => `${API_ROLE} holds ${String(r.priv)} on ${String(r.what)}`,
+    )),
+    ...(await findings(
+      client,
+      `SELECT pg_get_userbyid(d.defaclrole) AS creator, a.privilege_type AS priv,
+              coalesce(n.nspname, 'every schema') AS schema
+       FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+            LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+       WHERE d.defaclobjtype = 'r' AND a.grantee IN (0, (SELECT oid FROM pg_roles WHERE rolname = $1))
+         AND a.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
+         AND (pg_get_userbyid(d.defaclrole) = $2 OR n.nspname = ANY($3))
+       ORDER BY 1, 2, 3`,
+      [API_ROLE, WEIGHTS_ROLE, [WEIGHTS_SCHEMA, SCRATCH_SCHEMA]],
+      (r) =>
+        `${String(r.creator)} grants ${String(r.priv)} on new tables in ${String(r.schema)} to ${API_ROLE} or PUBLIC`,
+    )),
+  ];
 }
 
 /** The API role's search_path is rewritten, so it must not be the role the owner connects as. */
@@ -395,5 +444,6 @@ export async function applyJobRoles(
     await run(tx, await planApiSearchPath(tx, api));
     await verifyEffective(tx);
     await verifyApiReader(tx);
+    for (const message of await auditApiReaderWeights(tx)) options.warn?.(message);
   });
 }
