@@ -1,6 +1,6 @@
-import { ensureCoverThumbIndex, fillCoverThumbs } from '../corpus/cover-thumbs.js';
+import { MAX_THUMB_BYTES, ensureCoverThumbIndex, fillCoverThumbs } from '../corpus/cover-thumbs.js';
 import { applySchema } from '../corpus/export.js';
-import { rateLimitedFetch, politeBinaryFetch } from '../resolvers/http.js';
+import { rateLimitedFetch, createBinaryFetch } from '../resolvers/http.js';
 import { createLoadClient } from './db.js';
 import { withJobLock } from './job-lock.js';
 import { intEnv, optionalIntEnv } from './env.js';
@@ -43,7 +43,7 @@ await withJobLock(databaseUrl, 'thumbs', async () => {
     await applySchema(client);
     await ensureCoverThumbIndex(client);
     const summary = await fillCoverThumbs(client, {
-      fetch: rateLimitedFetch(politeBinaryFetch, { minIntervalMs }),
+      fetch: rateLimitedFetch(createBinaryFetch(MAX_THUMB_BYTES), { minIntervalMs }),
       maxMs: maxMinutes * 60_000,
       onBatch: heartbeat,
       ...(limit != null ? { limit } : {}),

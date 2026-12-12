@@ -52,7 +52,10 @@ function toCandidate(track: DeezerTrack | undefined, trusted: boolean): Candidat
 
 async function getJson(fetchFn: FetchLike, url: string): Promise<unknown> {
   const res = await fetchFn(url);
-  if (!res.ok) throw new Error(`deezer responded ${res.status}`);
+  if (!res.ok) {
+    await res.discard?.().catch(() => undefined);
+    throw new Error(`deezer responded ${res.status}`);
+  }
   return res.json();
 }
 

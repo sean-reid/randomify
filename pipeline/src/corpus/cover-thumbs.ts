@@ -1,7 +1,12 @@
-import { politeBinaryFetch, rateLimitedFetch, type BinaryFetchLike } from '../resolvers/http.js';
+import {
+  BodyTooLargeError,
+  createBinaryFetch,
+  rateLimitedFetch,
+  type BinaryFetchLike,
+} from '../resolvers/http.js';
 import type { SqlClient } from './export.js';
 
-const MAX_THUMB_BYTES = 4096;
+export const MAX_THUMB_BYTES = 4096;
 const ABORT_DEFERRED_URLS = 10;
 const COVER_PATH = /^\/images\/cover\/[0-9a-f]+\/\d+x\d+-[^/]+\.(?:jpg|png|webp)$/i;
 
@@ -39,6 +44,8 @@ export function thumbUrlFor(coverArtUrl: string): string | null {
   return url.toString();
 }
 
+const IMAGE_TYPE = /^image\/(?!svg\+xml\s*(?:;|$))[a-z0-9.+-]+\s*(?:;|$)/i;
+
 type Outcome = { kind: 'thumb'; value: string } | { kind: 'deferred' };
 
 async function fetchThumb(fetchThumbUrl: BinaryFetchLike, url: string): Promise<Outcome> {
@@ -49,14 +56,15 @@ async function fetchThumb(fetchThumbUrl: BinaryFetchLike, url: string): Promise<
       await discard();
       return { kind: 'deferred' };
     }
-    if (!res.ok || !res.contentType?.toLowerCase().startsWith('image/')) {
+    if (!res.ok || !res.contentType || !IMAGE_TYPE.test(res.contentType.trim())) {
       await discard();
       return { kind: 'thumb', value: '' };
     }
     const bytes = await res.bytes();
     if (bytes.length === 0 || bytes.length > MAX_THUMB_BYTES) return { kind: 'thumb', value: '' };
     return { kind: 'thumb', value: Buffer.from(bytes).toString('base64') };
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) return { kind: 'thumb', value: '' };
     return { kind: 'deferred' };
   }
 }
@@ -70,7 +78,8 @@ export async function fillCoverThumbs(
   client: SqlClient,
   options: FillCoverThumbsOptions = {},
 ): Promise<FillCoverThumbsSummary> {
-  const fetcher = options.fetch ?? rateLimitedFetch(politeBinaryFetch, { minIntervalMs: 100 });
+  const fetcher =
+    options.fetch ?? rateLimitedFetch(createBinaryFetch(MAX_THUMB_BYTES), { minIntervalMs: 100 });
   const batchSize = options.batchSize ?? 500;
   const limit = options.limit ?? Infinity;
   const deadline = options.maxMs == null ? Infinity : Date.now() + options.maxMs;
