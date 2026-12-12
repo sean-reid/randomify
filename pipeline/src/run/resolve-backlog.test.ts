@@ -128,4 +128,43 @@ describe('resolveBacklog', () => {
     const second = await resolveBacklog(client(db), { limit: 10, resolvers: [exactIfIsrc] });
     expect(second.processed).toBe(0);
   });
+
+  it('stops mid-checkpoint on abort, persisting and marking only what resolved', async () => {
+    const db = new PGlite();
+    await migrate(client(db));
+    await populateBacklog(
+      client(db),
+      Array.from({ length: 6 }, (_, i) => rec(`s${i}`, `art${i}`, `ISRC${i}`)),
+    );
+    const abort = new AbortController();
+    let calls = 0;
+    const abortAfterTwo: PlatformResolver = {
+      ...exactIfIsrc,
+      strategies: [
+        {
+          name: 'abort-after-two',
+          run: (fp) => {
+            if (++calls === 2) abort.abort();
+            return exactIfIsrc.strategies[0]!.run(fp);
+          },
+        },
+      ],
+    };
+
+    const summary = await resolveBacklog(client(db), {
+      limit: 10,
+      resolvers: [abortAfterTwo],
+      signal: abort.signal,
+    });
+
+    expect(summary.stopped).toBe(true);
+    expect(summary.processed).toBeGreaterThanOrEqual(2);
+    expect(summary.processed).toBeLessThan(6);
+    expect(await count(db, 'recording')).toBe(summary.processed);
+
+    const rest = await resolveBacklog(client(db), { limit: 10, resolvers: [exactIfIsrc] });
+    expect(rest.stopped).toBe(false);
+    expect(summary.processed + rest.processed).toBe(6);
+    expect(await count(db, 'recording')).toBe(6);
+  });
 });

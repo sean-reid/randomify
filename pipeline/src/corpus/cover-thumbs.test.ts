@@ -117,6 +117,7 @@ describe('fillCoverThumbs', () => {
       deferred: 0,
       fetches: 2,
       aborted: false,
+      stopped: false,
     });
     expect([...urls].sort()).toEqual([thumb(1), thumb(2)]);
     expect(await thumbs(db)).toEqual({ r1: B64, r2: B64, r3: B64, r4: null });
@@ -266,6 +267,7 @@ describe('fillCoverThumbs', () => {
       deferred: 0,
       fetches: 0,
       aborted: false,
+      stopped: false,
     });
     expect(again.urls).toEqual([]);
     expect((await thumbs(db)).r1).toBe('');
@@ -340,5 +342,22 @@ describe('ensureCoverThumbIndex', () => {
       `SELECT indexdef FROM pg_indexes WHERE indexname = 'recording_cover_thumb_todo'`,
     );
     expect(def.rows[0]!.indexdef).toContain('cover_art_url IS NOT NULL');
+  });
+
+  it('stops at the batch boundary once the signal aborts, leaving the rest unfilled', async () => {
+    const db = await corpus([1, 2, 3, 4].map((n) => recording(`r${n}`, cover(n))));
+    const abort = new AbortController();
+    const { fetch } = fake(() => res(200, 'image/webp'));
+    const summary = await fillCoverThumbs(db, {
+      fetch,
+      batchSize: 2,
+      signal: abort.signal,
+      onBatch: () => abort.abort(),
+    });
+    expect(summary).toMatchObject({ scanned: 2, filled: 2, stopped: true, aborted: false });
+    expect(Object.values(await thumbs(db)).filter((v) => v === B64)).toHaveLength(2);
+
+    const rest = await fillCoverThumbs(db, { fetch, batchSize: 2 });
+    expect(rest).toMatchObject({ scanned: 2, filled: 2, stopped: false });
   });
 });
