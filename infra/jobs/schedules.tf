@@ -10,15 +10,14 @@ resource "aws_sqs_queue" "dlq" {
   message_retention_seconds = 14 * 24 * 3600
 }
 
-locals {
-  scheduler_arn_prefix = "arn:aws:scheduler:${local.region}:${local.account_id}:schedule/default"
+resource "aws_scheduler_schedule_group" "this" {
+  for_each = toset(["jobs", "watchdog"])
+
+  name = "randomify-${each.key}"
 }
 
 data "aws_iam_policy_document" "scheduler_trust" {
-  for_each = {
-    jobs     = "${local.scheduler_arn_prefix}/randomify-*"
-    watchdog = "${local.scheduler_arn_prefix}/randomify-watchdog"
-  }
+  for_each = aws_scheduler_schedule_group.this
 
   statement {
     actions = ["sts:AssumeRole"]
@@ -35,9 +34,9 @@ data "aws_iam_policy_document" "scheduler_trust" {
     }
 
     condition {
-      test     = "ArnLike"
+      test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = [each.value]
+      values   = [each.value.arn]
     }
   }
 }
@@ -101,6 +100,7 @@ resource "aws_scheduler_schedule" "job" {
   for_each = local.jobs
 
   name                         = "randomify-${each.key}"
+  group_name                   = aws_scheduler_schedule_group.this["jobs"].name
   schedule_expression          = each.value.cron
   schedule_expression_timezone = "America/Los_Angeles"
   state                        = contains(var.enabled_jobs, each.key) ? "ENABLED" : "DISABLED"

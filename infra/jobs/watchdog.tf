@@ -130,6 +130,7 @@ resource "aws_iam_role_policy" "scheduler_watchdog" {
 
 resource "aws_scheduler_schedule" "watchdog" {
   name                = "randomify-watchdog"
+  group_name          = aws_scheduler_schedule_group.this["watchdog"].name
   schedule_expression = "rate(15 minutes)"
 
   flexible_time_window {
