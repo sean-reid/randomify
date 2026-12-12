@@ -38,3 +38,9 @@ test-results/
 # Local agent tooling (never committed)
 .claude/
 CLAUDE.md
+
+# OpenTofu
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

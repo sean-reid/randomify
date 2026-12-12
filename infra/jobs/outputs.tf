@@ -1,0 +1,27 @@
+output "ecr_repository_url" {
+  value = aws_ecr_repository.pipeline.repository_url
+}
+
+output "cluster_arn" {
+  value = aws_ecs_cluster.jobs.arn
+}
+
+output "subnet_ids" {
+  value = aws_subnet.public[*].id
+}
+
+output "security_group_id" {
+  value = aws_security_group.jobs.id
+}
+
+output "execution_role_arns" {
+  value = { for key, role in aws_iam_role.execution : key => role.arn }
+}
+
+output "log_group_names" {
+  value = { for key, group in aws_cloudwatch_log_group.job : key => group.name }
+}
+
+output "secret_parameter_names" {
+  value = [for secret in aws_ssm_parameter.secret : secret.name]
+}
