@@ -19,7 +19,7 @@ if (!dumpDir || !databaseUrl) {
   console.error('MB_DUMP_DIR and DATABASE_URL are required');
   process.exit(1);
 }
-const candidateLimit = optionalIntEnv('MB_CANDIDATE_LIMIT');
+const candidateLimit = optionalIntEnv(process.env, 'MB_CANDIDATE_LIMIT');
 
 await withJobLock(databaseUrl, 'refresh', async () => {
   const client = createLoadClient(databaseUrl);
