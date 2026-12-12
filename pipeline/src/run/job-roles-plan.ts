@@ -368,13 +368,18 @@ async function auditApiReaderWeights(client: SqlClient): Promise<string[]> {
     )),
     ...(await findings(
       client,
-      `SELECT n.nspname || '.' || c.relname AS what, p.priv FROM pg_class c
-         JOIN pg_namespace n ON n.oid = c.relnamespace
+      `SELECT n.nspname || '.' || c.relname AS what, p.priv,
+              NOT has_table_privilege($1, c.oid, p.priv) AS columns_only
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          CROSS JOIN (VALUES ${WRITE_PRIVILEGES}) p(priv)
-       WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p') AND has_table_privilege($1, c.oid, p.priv)
+       WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+         AND CASE WHEN p.priv IN ('INSERT', 'UPDATE', 'REFERENCES')
+                  THEN has_any_column_privilege($1, c.oid, p.priv)
+                  ELSE has_table_privilege($1, c.oid, p.priv) END
        ORDER BY 1, 2`,
       [API_ROLE, [WEIGHTS_SCHEMA, SCRATCH_SCHEMA]],
-      (r) => `${API_ROLE} holds ${String(r.priv)} on ${String(r.what)}`,
+      (r) =>
+        `${API_ROLE} holds ${String(r.priv)}${r.columns_only ? ' (some columns)' : ''} on ${String(r.what)}`,
     )),
     ...(await findings(
       client,

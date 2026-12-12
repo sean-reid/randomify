@@ -595,6 +595,9 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await as(roleUrl('job_weights'), async (c) => {
       await c.query(`REVOKE SELECT ON weights.facet_value FROM ${API}`);
       await c.query(`GRANT INSERT, TRUNCATE ON weights.sample_recording TO ${API}`);
+      await c.query(`GRANT UPDATE (genres) ON weights.sample_recording TO ${API}`);
+      await c.query('CREATE VIEW weights.facet_view AS SELECT * FROM weights.facet_value');
+      await c.query(`GRANT INSERT ON weights.facet_view TO ${API}`);
       await c.query(
         `ALTER DEFAULT PRIVILEGES IN SCHEMA weights_next GRANT UPDATE ON TABLES TO ${API}`,
       );
@@ -610,6 +613,8 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
           `${API} cannot read weights.facet_value`,
           `${API} holds INSERT on weights.sample_recording`,
           `${API} holds TRUNCATE on weights.sample_recording`,
+          `${API} holds UPDATE (some columns) on weights.sample_recording`,
+          `${API} holds INSERT on weights.facet_view`,
           expect.stringMatching(/job_weights grants UPDATE on new tables in weights_next/),
         ]),
       );
@@ -618,6 +623,8 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       await as(roleUrl('job_weights'), async (c) => {
         await c.query(`GRANT SELECT ON weights.facet_value TO ${API}`);
         await c.query(`REVOKE INSERT, TRUNCATE ON weights.sample_recording FROM ${API}`);
+        await c.query(`REVOKE UPDATE (genres) ON weights.sample_recording FROM ${API}`);
+        await c.query('DROP VIEW weights.facet_view');
         await c.query(
           `ALTER DEFAULT PRIVILEGES IN SCHEMA weights_next REVOKE UPDATE ON TABLES FROM ${API}`,
         );
