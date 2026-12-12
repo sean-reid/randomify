@@ -87,8 +87,8 @@ interface Run {
   elapsedMs: number;
 }
 
-async function startPg(reply: (sql: string) => Reply): Promise<string> {
-  pg = await startFakeServer((_conn, sql) => reply(sql));
+async function startPg(reply: (sql: string, conn: number) => Reply): Promise<string> {
+  pg = await startFakeServer((conn, sql) => reply(sql, conn));
   return pg.url.replace('pass', DB_PASSWORD);
 }
 
@@ -337,10 +337,12 @@ describe('job entrypoint', () => {
 
     it('stops at once and exits 75 when the lock connection dies mid-run', async () => {
       let queriesAtLoss = -1;
-      const DATABASE_URL = await startPg((sql) => {
+      let lockConn = -1;
+      const DATABASE_URL = await startPg((sql, conn) => {
+        if (sql.includes('pg_try_advisory_lock')) lockConn = conn;
         if (!sql.includes('DROP SCHEMA')) return happy(sql);
         if (queriesAtLoss < 0) queriesAtLoss = pg!.queries.length;
-        pg!.resetAll();
+        pg!.reset(lockConn);
         return 'hang';
       });
       const run = await runJob(['weights'], { DATABASE_URL, HEALTHCHECK_URL: silentUrl });

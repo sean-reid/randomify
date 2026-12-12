@@ -25,6 +25,8 @@ export interface FakeServer {
   startups: Record<string, string>[];
   /** Send a TCP reset on every open connection. */
   resetAll(): void;
+  /** Send a TCP reset on one connection, by its index. */
+  reset(conn: number): void;
   close(): Promise<void>;
 }
 
@@ -76,6 +78,7 @@ export async function startFakeServer(
   onConnect: (conn: number) => 'ok' | 'silent' = () => 'ok',
 ): Promise<FakeServer> {
   const sockets = new Set<Socket>();
+  const byConn = new Map<number, Socket>();
   const state: FakeServer = {
     url: '',
     connections: 0,
@@ -87,6 +90,9 @@ export async function startFakeServer(
     resetAll: () => {
       for (const s of sockets) s.resetAndDestroy();
     },
+    reset: (conn) => {
+      byConn.get(conn)?.resetAndDestroy();
+    },
     close: () =>
       new Promise((resolve) => {
         for (const s of sockets) s.destroy();
@@ -96,7 +102,11 @@ export async function startFakeServer(
   const server: Server = createServer((socket) => {
     const conn = state.connections++;
     sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
+    byConn.set(conn, socket);
+    socket.on('close', () => {
+      sockets.delete(socket);
+      byConn.delete(conn);
+    });
     socket.on('error', () => {});
     const silent = onConnect(conn) === 'silent';
     let buffer = Buffer.alloc(0);
