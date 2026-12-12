@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SqlClient } from '../corpus/export.js';
@@ -8,8 +9,16 @@ import type { BinaryFetchLike } from '../resolvers/http.js';
 import type { PlatformResolver } from '../resolvers/types.js';
 import { populateBacklog } from './backlog.js';
 import { createLoadClient, type LoadClient } from './db.js';
-import { JOB_ROLE_NAMES, ROLE_SETTINGS, type JobRole } from './job-roles.js';
+import {
+  API_ROLE,
+  JOB_ROLE_NAMES,
+  MANAGED_ROLE_NAMES,
+  ROLE_SETTINGS,
+  TABLE_GRANTS,
+  type JobRole,
+} from './job-roles.js';
 import { withJobLock, type JobName } from './job-lock.js';
+import { applyJobRoles } from './job-roles-plan.js';
 import { JobRolesError, exitCodeFor, EXIT_ROLES_FAILED, migrate } from './migrate-schema.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
 import { rebuildWeights } from './rebuild-weights.js';
@@ -20,7 +29,7 @@ const adminUrl = process.env.PG_TEST_URL;
 
 const DATABASE = 'rnd_roles_test';
 const OWNER = 'rnd_owner';
-const API = 'rnd_api';
+const API = API_ROLE;
 const EXTRA = 'rnd_extra';
 const UNSET_DATABASE = 'rnd_roles_unset';
 const PASSWORD = 'test-password';
@@ -56,7 +65,7 @@ async function adminQuery(sql: string, database = 'postgres'): Promise<Record<st
 async function dropFixtures(): Promise<void> {
   await adminQuery(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
   await adminQuery(`DROP DATABASE IF EXISTS ${UNSET_DATABASE} WITH (FORCE)`);
-  for (const role of [...JOB_ROLE_NAMES, OWNER, API, EXTRA])
+  for (const role of [...MANAGED_ROLE_NAMES, OWNER, EXTRA])
     await adminQuery(`DROP ROLE IF EXISTS ${role}`);
 }
 
@@ -175,21 +184,19 @@ async function apiCanRead(): Promise<void> {
 
 describe.skipIf(!adminUrl)('per-job database roles', () => {
   let passwordsAfterMigrate: string[] = ['unset'];
-  const migrateAsOwner = (): Promise<void> =>
-    as(ownerUrl(), (c) => migrate(c, c, { apiRole: API }));
+  const migrateAsOwner = (): Promise<void> => as(ownerUrl(), (c) => migrate(c, c, true));
 
   beforeAll(async () => {
     await dropFixtures();
     await adminQuery(`CREATE ROLE ${OWNER} LOGIN CREATEROLE CREATEDB PASSWORD '${PASSWORD}'`);
     await adminQuery(`CREATE DATABASE ${DATABASE} OWNER ${OWNER}`);
-    await as(ownerUrl(), (c) => c.query(`CREATE ROLE ${API} LOGIN PASSWORD '${PASSWORD}'`));
     await migrateAsOwner();
     passwordsAfterMigrate = (
       await adminQuery(
-        `SELECT rolname FROM pg_authid WHERE rolname LIKE 'job\\_%' AND rolpassword IS NOT NULL`,
+        `SELECT rolname FROM pg_authid WHERE (rolname LIKE 'job\\_%' OR rolname = '${API}') AND rolpassword IS NOT NULL`,
       )
     ).map((r) => String(r.rolname));
-    for (const role of JOB_ROLE_NAMES) {
+    for (const role of MANAGED_ROLE_NAMES) {
       await adminQuery(`ALTER ROLE ${role} PASSWORD '${PASSWORD}'`);
     }
   });
@@ -202,11 +209,11 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     const rows = await adminQuery(
       `SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolinherit,
               r.rolreplication, r.rolbypassrls, r.rolconnlimit, r.rolconfig
-       FROM pg_roles r WHERE r.rolname LIKE 'job\\_%' ORDER BY 1`,
+       FROM pg_roles r WHERE r.rolname LIKE 'job\\_%' OR r.rolname = '${API}' ORDER BY 1`,
     );
-    expect(rows.map((r) => r.rolname)).toEqual([...JOB_ROLE_NAMES].sort());
+    expect(rows.map((r) => r.rolname)).toEqual([...MANAGED_ROLE_NAMES].sort());
     for (const row of rows) {
-      const settings = ROLE_SETTINGS[row.rolname as JobRole];
+      const settings = ROLE_SETTINGS[row.rolname as (typeof MANAGED_ROLE_NAMES)[number]];
       expect(row).toMatchObject({
         rolcanlogin: true,
         rolsuper: false,
@@ -231,7 +238,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
   });
 
   it('applies each role setting at login', async () => {
-    for (const role of JOB_ROLE_NAMES) {
+    for (const role of MANAGED_ROLE_NAMES) {
       const { rows } = await as(roleUrl(role), (c) =>
         c.query(
           `SELECT current_setting('statement_timeout') AS s, current_setting('idle_in_transaction_session_timeout') AS i`,
@@ -277,12 +284,13 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       `SELECT r, has_schema_privilege(r, 'public', 'CREATE') AS can_create,
               has_database_privilege(r, current_database(), 'CREATE') AS db_create,
               has_database_privilege(r, current_database(), 'TEMPORARY') AS temp
-       FROM unnest(ARRAY['public','job_refresh','job_resolve','job_thumbs','job_weights']) r ORDER BY r`,
+       FROM unnest(ARRAY['public','api_reader','job_refresh','job_resolve','job_thumbs','job_weights']) r ORDER BY r`,
       DATABASE,
     );
     expect(Object.fromEntries(rows.map((r) => [r.r, [r.can_create, r.db_create, r.temp]]))).toEqual(
       {
         public: [false, false, false],
+        api_reader: [false, false, false],
         job_refresh: [false, false, false],
         job_resolve: [false, false, false],
         job_thumbs: [false, false, false],
@@ -553,7 +561,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
             : {}),
         },
         c,
-        { apiRole: API },
+        true,
       ),
     );
     expect(seen.filter((q) => /^\s*(CREATE|ALTER|DROP|GRANT|REVOKE)\b/i.test(q))).toEqual([]);
@@ -569,21 +577,14 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     await expectRefused('job_thumbs', 'CREATE TABLE thumbs_scratch (id int)');
   });
 
-  it('fails clearly when API_ROLE names a role that does not exist', async () => {
-    await expect(as(ownerUrl(), (c) => migrate(c, c, { apiRole: 'rnd_missing' }))).rejects.toThrow(
-      /API_ROLE rnd_missing does not exist/,
-    );
-  });
-
-  it('warns and skips the API grants when API_ROLE is unset', async () => {
-    const warnings: string[] = [];
-    await as(ownerUrl(), (c) => migrate(c, c, { warn: (m) => warnings.push(m) }));
-    expect(warnings).toEqual([expect.stringContaining('API_ROLE is not set')]);
-  });
   it('maps a job roles failure to its own exit code', async () => {
-    const error = await as(ownerUrl(), (c) => migrate(c, c, { apiRole: 'rnd_missing' })).catch(
-      (e: unknown) => e,
-    );
+    await adminQuery(`GRANT ${API} TO ${OWNER} WITH INHERIT TRUE`);
+    let error: unknown;
+    try {
+      error = await as(ownerUrl(), (c) => migrate(c, c, true)).catch((e: unknown) => e);
+    } finally {
+      await adminQuery(`REVOKE INHERIT OPTION FOR ${API} FROM ${OWNER}`);
+    }
     expect(error).toBeInstanceOf(JobRolesError);
     expect(exitCodeFor(error)).toBe(EXIT_ROLES_FAILED);
     expect(EXIT_ROLES_FAILED).toBe(4);
@@ -640,7 +641,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     expect(after[0]!.n).toBe(0);
   });
 
-  it('drops default privileges that grant to a job role and keeps the API role', async () => {
+  it('drops default privileges the owner grants to a managed role and keeps job_weights granting the API role', async () => {
     await as(ownerUrl(), async (c) => {
       await c.query(
         `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} GRANT SELECT ON TABLES TO job_refresh`,
@@ -651,6 +652,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       await c.query(
         `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} GRANT EXECUTE ON FUNCTIONS TO job_resolve`,
       );
+      await c.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} GRANT SELECT ON TABLES TO ${API}`);
     });
     await migrateAsOwner();
     const rows = await adminQuery(
@@ -659,16 +661,15 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       DATABASE,
     );
     expect(rows.map((r) => r.grantee)).toEqual([API]);
+    expect(rows.length).toBe(1);
   });
 
-  it('before the handoff the owner runs weights as before, and API_ROLE then hands the tables over', async () => {
+  it('before the roles step the owner runs weights as before, and the roles step then hands the tables over', async () => {
     await adminQuery(`CREATE DATABASE ${UNSET_DATABASE} OWNER ${OWNER}`);
     const url = urlFor(OWNER, PASSWORD, UNSET_DATABASE);
-    const warnings: string[] = [];
-    await as(url, (c) => migrate(c, c, { warn: (m) => warnings.push(m) }));
+    await as(url, (c) => migrate(c, c));
     await as(url, (c) => c.query('GRANT SELECT ON artist TO PUBLIC'));
-    await as(url, (c) => migrate(c, c, { warn: (m) => warnings.push(m) }));
-    expect(warnings).toHaveLength(2);
+    await as(url, (c) => migrate(c, c));
     const state = (): Promise<Record<string, unknown>[]> =>
       adminQuery(
         `SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname IN ('weights', 'weights_next')) AS no_schemas,
@@ -693,7 +694,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     );
     expect(inPublic[0]!.n).toBe(6);
 
-    await as(url, (c) => migrate(c, c, { apiRole: API }));
+    await as(url, (c) => migrate(c, c, true));
     const moved = await adminQuery(
       `SELECT (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'weights'::regnamespace
                  AND relname = ANY(ARRAY['${WEIGHT_TABLES.join("','")}'])) AS live,
@@ -755,23 +756,20 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     }
   });
 
-  it('refuses an API_ROLE that is the owner, a job role, or a role the owner inherits', async () => {
-    await adminQuery(`CREATE ROLE rnd_inherited`);
-    await adminQuery(`GRANT rnd_inherited TO ${OWNER} WITH INHERIT TRUE`);
+  it('refuses to run as api_reader or as an owner that holds it', async () => {
+    await adminQuery(`GRANT ${API} TO ${OWNER} WITH INHERIT TRUE`);
     try {
-      for (const [role, pattern] of [
-        [OWNER, /is the migrating role/],
-        ['job_refresh', /is a job role/],
-        ['rnd_inherited', /the migrating role has the privileges of/],
-      ] as const) {
-        await expect(
-          as(ownerUrl(), (c) => migrate(c, c, { apiRole: role })),
-          role,
-        ).rejects.toThrow(pattern);
-      }
+      await expect(migrateAsOwner()).rejects.toThrow(/the migrating role has the privileges of/);
     } finally {
-      await adminQuery(`REVOKE rnd_inherited FROM ${OWNER}`);
-      await adminQuery(`DROP ROLE rnd_inherited`);
+      await adminQuery(`REVOKE INHERIT OPTION FOR ${API} FROM ${OWNER}`);
+    }
+    await adminQuery(`ALTER ROLE ${API} CREATEROLE`);
+    try {
+      await expect(as(roleUrl(API), (c) => applyJobRoles(c))).rejects.toThrow(
+        /is the migrating role/,
+      );
+    } finally {
+      await adminQuery(`ALTER ROLE ${API} NOCREATEROLE`);
     }
     const config = await adminQuery(
       `SELECT rolconfig FROM pg_roles WHERE rolname IN ('${OWNER}', 'job_refresh')`,
@@ -787,6 +785,169 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       await adminQuery(`REVOKE job_weights FROM ${OWNER}`);
     }
     await migrateAsOwner();
+  });
+
+  describe('api_reader', () => {
+    const apiUrl = (): string => urlFor(API, PASSWORD);
+    const API_SOURCE = new URL('../../../apps/api/src/postgres-corpus.ts', import.meta.url);
+
+    beforeAll(async () => {
+      await asJob('job_weights', 'weights', async (c) => {
+        await rebuildWeights(c);
+      });
+    });
+
+    it('has no membership, sets no password of its own, and searches public then weights', async () => {
+      const rows = await adminQuery(
+        `SELECT (SELECT count(*)::int FROM pg_auth_members WHERE member = r.oid) AS memberships,
+                r.rolconfig
+         FROM pg_roles r WHERE r.rolname = '${API}'`,
+      );
+      expect(rows[0]!.memberships).toBe(0);
+      expect(rows[0]!.rolconfig as string[]).toContain('search_path=public, weights');
+      const { rows: path } = await as(apiUrl(), (c) => c.query('SHOW search_path'));
+      expect(path[0]).toEqual({ search_path: 'public, weights' });
+    });
+
+    it('names exactly the granted tables in the API queries', async () => {
+      const source = readFileSync(API_SOURCE, 'utf8');
+      const named = new Set([...source.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/g)].map((m) => m[1]!));
+      const known = new Set([
+        ...CORPUS_TABLES,
+        'recording_backlog',
+        'resolution_cache',
+        'schema_version',
+      ]);
+      expect([...named].filter((t) => known.has(t)).sort()).toEqual(
+        Object.keys(TABLE_GRANTS.api_reader).sort(),
+      );
+    });
+
+    it('runs every query the API issues, with its own SQL', async () => {
+      const { PostgresCorpusProvider } = (await import(/* @vite-ignore */ API_SOURCE.href)) as {
+        PostgresCorpusProvider: new (client: SqlClient) => {
+          ping(): Promise<void>;
+          spin(input: object): Promise<{ song: { recordingId: string } } | null>;
+          spinFiltered(input: object): Promise<{ song: { recordingId: string } } | null>;
+          facets(filters: object): Promise<Record<string, unknown[]>>;
+          searchArtists(query: string, filters: object): Promise<unknown[]>;
+        };
+      };
+      await as(apiUrl(), async (c) => {
+        const api = new PostgresCorpusProvider(c);
+        await api.ping();
+        const spun = await api.spin({
+          facet: 'genre',
+          facetDraw: 0.5,
+          artistDraws: [0.5],
+          releaseGroupDraw: 0.5,
+          recordingDraw: 0.5,
+          exclude: new Set<string>(),
+        });
+        expect(spun?.song.recordingId).toBeTruthy();
+        const filters = { genres: ['rock'], countries: ['US'] };
+        expect(
+          (await api.spinFiltered({ filters, exclude: new Set<string>() }))?.song,
+        ).toBeTruthy();
+        expect((await api.facets({})).genre!.length).toBeGreaterThan(0);
+        expect((await api.facets(filters)).decade!.length).toBeGreaterThan(0);
+        expect(await api.searchArtists('a', {})).not.toHaveLength(0);
+      });
+    });
+
+    it('reads every corpus table unqualified once the weight tables are in weights', async () => {
+      await apiCanRead();
+      expect(await weightTablesIn('weights')).toBe(6);
+    });
+
+    it('cannot write, create, or use TEMPORARY anywhere', async () => {
+      const rows = await adminQuery(
+        `SELECT n.nspname || '.' || c.relname || ':' || p.priv AS held
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) p(priv)
+         WHERE n.nspname IN ('public', 'weights', 'weights_next') AND c.relkind IN ('r', 'p')
+           AND has_table_privilege('${API}', c.oid, p.priv)
+         UNION ALL
+         SELECT 'schema ' || nspname FROM pg_namespace
+         WHERE has_schema_privilege('${API}', oid, 'CREATE')
+         UNION ALL
+         SELECT 'database ' || current_database() WHERE has_database_privilege('${API}', current_database(), 'CREATE')
+            OR has_database_privilege('${API}', current_database(), 'TEMPORARY')`,
+        DATABASE,
+      );
+      expect(rows).toEqual([]);
+      for (const sql of [
+        'DELETE FROM recording',
+        'TRUNCATE facet_value',
+        "UPDATE sample_recording SET genres = '{}'",
+        'INSERT INTO artist SELECT * FROM artist',
+        'CREATE TABLE public.scratch (id int)',
+        'CREATE TABLE weights.scratch (id int)',
+        'CREATE TEMP TABLE scratch (id int)',
+        'CREATE SCHEMA scratch',
+        'DROP TABLE recording',
+        'CREATE INDEX evil ON weights.facet_value (facet_id)',
+        'SELECT 1 FROM weights_next.facet_value',
+      ]) {
+        expect(await refused(apiUrl(), sql), sql).toMatch(
+          /permission denied|must be owner|not be created|no schema/,
+        );
+      }
+    });
+
+    it('holds none of the privileges the job roles hold', async () => {
+      const rows = await adminQuery(
+        `SELECT c.relname || ':' || p.priv AS held
+         FROM pg_class c CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) p(priv)
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+           AND c.relname <> ALL('{${CORPUS_TABLES.join(',')}}')
+           AND has_table_privilege('${API}', c.oid, p.priv)`,
+        DATABASE,
+      );
+      expect(rows).toEqual([]);
+      for (const role of JOB_ROLE_NAMES) {
+        const member = await adminQuery(
+          `SELECT pg_has_role('${API}', '${role}', 'USAGE') AS usage, pg_has_role('${API}', '${role}', 'SET') AS can_set`,
+        );
+        expect(member[0], role).toEqual({ usage: false, can_set: false });
+      }
+      for (const sql of [
+        'SELECT 1 FROM recording_backlog',
+        'SELECT 1 FROM resolution_cache',
+        'SELECT 1 FROM schema_version',
+        'SET ROLE job_weights',
+      ]) {
+        expect(await refused(apiUrl(), sql), sql).toMatch(/permission denied/);
+      }
+    });
+
+    it('is repaired when a privilege, membership, or default is added outside the grant table', async () => {
+      await adminQuery(`GRANT INSERT ON artist TO ${API}`, DATABASE);
+      await adminQuery(`GRANT UPDATE (name) ON artist TO ${API}`, DATABASE);
+      await adminQuery(`GRANT SELECT ON recording_backlog TO ${API}`, DATABASE);
+      await adminQuery(`GRANT CREATE ON SCHEMA public TO ${API}`, DATABASE);
+      await adminQuery(`GRANT TEMPORARY ON DATABASE ${DATABASE} TO ${API}`);
+      await as(ownerUrl(), (c) => c.query(`GRANT job_refresh TO ${API}`));
+      await migrateAsOwner();
+      expect(await refused(apiUrl(), "UPDATE artist SET name = 'x'")).toMatch(/permission denied/);
+      expect(await refused(apiUrl(), 'SELECT 1 FROM recording_backlog')).toMatch(
+        /permission denied/,
+      );
+      expect(await refused(apiUrl(), 'CREATE TABLE public.scratch (id int)')).toMatch(
+        /permission denied/,
+      );
+      expect(await refused(apiUrl(), 'CREATE TEMP TABLE scratch (id int)')).toMatch(
+        /permission denied/,
+      );
+      expect(await refused(apiUrl(), 'SET ROLE job_refresh')).toMatch(/permission denied/);
+      await apiCanRead();
+    });
+
+    it('is repaired when a corpus table loses its SELECT', async () => {
+      await adminQuery(`REVOKE SELECT ON artist, recording FROM ${API}`, DATABASE);
+      await migrateAsOwner();
+      await apiCanRead();
+    });
   });
 
   it('logs in over SCRAM with the plaintext behind a locally computed verifier', async () => {

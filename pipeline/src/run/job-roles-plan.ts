@@ -1,19 +1,16 @@
 import { withTransaction, type SqlClient } from '../corpus/export.js';
-import { CORPUS_TABLES } from '../corpus/schema.js';
+import { CORPUS_TABLES, WEIGHT_TABLES } from '../corpus/schema.js';
 import {
-  JOB_ROLE_NAMES,
+  API_ROLE,
+  MANAGED_ROLE_NAMES,
   ROLE_SETTINGS,
   TABLE_GRANTS,
+  WEIGHTS_SCHEMA,
   type Grant,
   type JobRole,
+  type ManagedRole,
 } from './job-roles.js';
-import { flag, planApiSearchPath, planHandoff, type RoleName } from './weights-handoff.js';
-
-export interface JobRolesOptions {
-  /** The role the web API connects as. Weights, PUBLIC and TEMP changes need it, so they are skipped when it is unset. */
-  apiRole?: string | undefined;
-  warn?: (message: string) => void;
-}
+import { flag, planApiSearchPath, planHandoff } from './weights-handoff.js';
 
 const WEIGHTS_ROLE: JobRole = 'job_weights';
 const PUBLIC_TABLES = [...CORPUS_TABLES, 'recording_backlog', 'resolution_cache', 'schema_version'];
@@ -37,11 +34,11 @@ async function planRoles(client: SqlClient): Promise<string[]> {
     `SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolinherit,
             rolreplication, rolbypassrls, rolconnlimit, rolconfig
      FROM pg_roles WHERE rolname = ANY($1)`,
-    [[...JOB_ROLE_NAMES]],
+    [[...MANAGED_ROLE_NAMES]],
   );
   const existing = new Map(rows.map((r) => [String(r.rolname), r as unknown as RoleRow]));
   const statements: string[] = [];
-  for (const role of JOB_ROLE_NAMES) {
+  for (const role of MANAGED_ROLE_NAMES) {
     const s = ROLE_SETTINGS[role];
     const row = existing.get(role);
     const attributesOk =
@@ -72,13 +69,13 @@ async function planRoles(client: SqlClient): Promise<string[]> {
   return statements;
 }
 
-/** Job roles belong to nothing: any role granted to one is revoked. */
+/** Managed roles belong to nothing: any role granted to one is revoked. */
 async function planMemberships(client: SqlClient): Promise<string[]> {
   const { rows } = await client.query(
     `SELECT quote_ident(g.rolname) AS granted, quote_ident(m.rolname) AS member
      FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member
      WHERE m.rolname = ANY($1) ORDER BY 1, 2`,
-    [[...JOB_ROLE_NAMES]],
+    [[...MANAGED_ROLE_NAMES]],
   );
   return rows.map((r) => `REVOKE ${String(r.granted)} FROM ${String(r.member)}`);
 }
@@ -92,9 +89,10 @@ const OBJECT_TYPES: Record<string, string> = {
 };
 
 /**
- * Default privileges that would hand a job role every future object of some kind.
- * Ones a job role sets for its own objects stay: revoking them would need the
- * owner to act as that role, and they only reach objects it owns.
+ * Default privileges that would hand a managed role every future object of some kind.
+ * Ones a job role sets for its own objects stay, including the SELECT job_weights
+ * defaults to the API role: revoking them would need the owner to act as that
+ * role, and they only reach objects it owns.
  */
 async function planDefaultPrivilegeCleanup(client: SqlClient): Promise<string[]> {
   const { rows } = await client.query(
@@ -104,9 +102,9 @@ async function planDefaultPrivilegeCleanup(client: SqlClient): Promise<string[]>
      FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
           LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
      WHERE pg_get_userbyid(a.grantee) = ANY($1) AND a.grantee <> d.defaclrole
-       AND NOT pg_get_userbyid(d.defaclrole) = ANY($1)
+       AND NOT pg_get_userbyid(d.defaclrole) = ANY($2)
      ORDER BY 1, 2, 3, 4, 5`,
-    [[...JOB_ROLE_NAMES]],
+    [[...MANAGED_ROLE_NAMES], [...MANAGED_ROLE_NAMES]],
   );
   return rows.map(
     (r) =>
@@ -114,7 +112,7 @@ async function planDefaultPrivilegeCleanup(client: SqlClient): Promise<string[]>
   );
 }
 
-async function planPublicDatabase(client: SqlClient, apiSet: boolean): Promise<string[]> {
+async function planPublicDatabase(client: SqlClient): Promise<string[]> {
   const statements: string[] = [];
   const db = String(
     (await client.query('SELECT quote_ident(current_database()) AS db')).rows[0]!.db,
@@ -123,23 +121,22 @@ async function planPublicDatabase(client: SqlClient, apiSet: boolean): Promise<s
     statements.push('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
   }
   if (
-    apiSet &&
-    (await flag(
+    await flag(
       client,
       `SELECT has_database_privilege('public', current_database(), 'TEMPORARY') AS ok`,
-    ))
+    )
   ) {
     statements.push(`REVOKE TEMPORARY ON DATABASE ${db} FROM PUBLIC`);
   }
   return statements;
 }
 
-async function planRoleDatabase(client: SqlClient, apiSet: boolean): Promise<string[]> {
+async function planRoleDatabase(client: SqlClient): Promise<string[]> {
   const statements: string[] = [];
   const db = String(
     (await client.query('SELECT quote_ident(current_database()) AS db')).rows[0]!.db,
   );
-  for (const role of JOB_ROLE_NAMES) {
+  for (const role of MANAGED_ROLE_NAMES) {
     const check = (sql: string): Promise<boolean> => flag(client, sql, [role]);
     if (await check(`SELECT has_schema_privilege($1, 'public', 'CREATE') AS ok`)) {
       statements.push(`REVOKE CREATE ON SCHEMA public FROM ${role}`);
@@ -150,7 +147,6 @@ async function planRoleDatabase(client: SqlClient, apiSet: boolean): Promise<str
     if (await check(`SELECT has_database_privilege($1, current_database(), 'CREATE') AS ok`)) {
       statements.push(`REVOKE CREATE ON DATABASE ${db} FROM ${role}`);
     }
-    if (!apiSet) continue;
     const wantsTemp = role === WEIGHTS_ROLE;
     const hasTemp = await check(
       `SELECT has_database_privilege($1, current_database(), 'TEMPORARY') AS ok`,
@@ -201,11 +197,20 @@ function statementFor(verb: 'GRANT' | 'REVOKE', role: string, keys: string[]): s
   });
 }
 
-async function planTableGrants(client: SqlClient, role: JobRole): Promise<string[]> {
+/** Tables a grant can name: the weight tables leave public once handed to job_weights. */
+async function publicTables(client: SqlClient): Promise<Set<string>> {
+  const { rows } = await client.query(
+    `SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')`,
+  );
+  return new Set(rows.map((r) => String(r.relname)));
+}
+
+async function planTableGrants(client: SqlClient, role: ManagedRole): Promise<string[]> {
+  const inPublic = await publicTables(client);
   const wanted = new Set(
-    Object.entries(TABLE_GRANTS[role]).flatMap(([table, grants]) =>
-      grants.flatMap((g) => grantKeys(table, g)),
-    ),
+    Object.entries(TABLE_GRANTS[role])
+      .filter(([table]) => inPublic.has(table))
+      .flatMap(([table, grants]) => grants.flatMap((g) => grantKeys(table, g))),
   );
   const held = await heldPrivileges(client, role);
   const extra = [...held].filter((k) => !wanted.has(k)).sort();
@@ -233,20 +238,6 @@ async function planPublicTableRevokes(client: SqlClient): Promise<string[]> {
   ]);
 }
 
-/** SELECT on the corpus tables still in public; the weights job grants the weight tables once they are handed off. */
-async function planApiGrants(client: SqlClient, api: RoleName): Promise<string[]> {
-  const held = await heldPrivileges(client, api.raw);
-  const { rows } = await client.query(
-    `SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1)`,
-    [[...CORPUS_TABLES]],
-  );
-  const missing = rows
-    .map((r) => `${String(r.relname)}|SELECT|`)
-    .filter((k) => !held.has(k))
-    .sort();
-  return statementFor('GRANT', api.quoted, missing);
-}
-
 /** Only objects the migrating owner owns: what a job role makes for itself is its own business. */
 const OWNED = `c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)`;
 
@@ -263,7 +254,7 @@ async function verifyEffective(client: SqlClient): Promise<void> {
     columnsByTable.set(String(r.relname), list);
   }
   const problems: string[] = [];
-  for (const role of JOB_ROLE_NAMES) {
+  for (const role of MANAGED_ROLE_NAMES) {
     const { rows } = await client.query(
       `SELECT c.relname || '|' || p.priv || '|' || a.attname AS key
        FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -292,20 +283,58 @@ async function verifyEffective(client: SqlClient): Promise<void> {
       }
   }
   if (problems.length > 0) {
-    throw new Error(`job role privileges differ from the grant table:\n  ${problems.join('\n  ')}`);
+    throw new Error(`role privileges differ from the grant table:\n  ${problems.join('\n  ')}`);
   }
 }
 
-/** The API role's search_path is rewritten, so it must not be a role whose settings the owner already uses. */
-async function assertApiRole(client: SqlClient, api: string): Promise<void> {
-  if (await flag(client, 'SELECT $1 = current_user AS ok', [api])) {
-    throw new Error(`API_ROLE ${api} is the migrating role`);
+/** The API role reads the handed-off weight tables and creates nothing outside job_weights' own schemas, which the owner cannot change. */
+async function verifyApiReader(client: SqlClient): Promise<void> {
+  const problems: string[] = [];
+  const check = async (
+    sql: string,
+    params: unknown[],
+    message: (row: Record<string, unknown>) => string,
+  ) => {
+    const { rows } = await client.query(sql, params);
+    for (const row of rows) problems.push(message(row));
+  };
+  await check(
+    `SELECT c.relname AS what FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $2 AND c.relname = ANY($3) AND c.relkind IN ('r', 'p')
+       AND NOT (has_table_privilege($1, c.oid, 'SELECT') AND has_schema_privilege($1, n.oid, 'USAGE'))`,
+    [API_ROLE, WEIGHTS_SCHEMA, [...WEIGHT_TABLES]],
+    (r) => `${API_ROLE} cannot read ${WEIGHTS_SCHEMA}.${String(r.what)}`,
+  );
+  await check(
+    `SELECT nspname AS what FROM pg_namespace
+     WHERE has_schema_privilege($1, oid, 'CREATE') AND pg_get_userbyid(nspowner) <> $2`,
+    [API_ROLE, WEIGHTS_ROLE],
+    (r) => `${API_ROLE} can create in schema ${String(r.what)}`,
+  );
+  await check(
+    `SELECT current_database() AS what WHERE has_database_privilege($1, current_database(), 'CREATE')
+       OR has_database_privilege($1, current_database(), 'TEMPORARY')`,
+    [API_ROLE],
+    (r) => `${API_ROLE} can create or use temporary objects in ${String(r.what)}`,
+  );
+  if (problems.length > 0) {
+    throw new Error(
+      `${API_ROLE} privileges differ from the grant table:\n  ${problems.join('\n  ')}`,
+    );
   }
-  if ((JOB_ROLE_NAMES as readonly string[]).includes(api)) {
-    throw new Error(`API_ROLE ${api} is a job role`);
-  }
-  if (await flag(client, `SELECT pg_has_role(current_user, $1, 'USAGE') AS ok`, [api])) {
-    throw new Error(`API_ROLE ${api}: the migrating role has the privileges of it`);
+}
+
+/** The API role's search_path is rewritten, so it must not be the role the owner connects as. */
+function assertApiRoleIsNotOwner(client: SqlClient): Promise<void> {
+  return flag(client, 'SELECT $1 = current_user AS ok', [API_ROLE]).then((same) => {
+    if (same) throw new Error(`${API_ROLE} is the migrating role`);
+  });
+}
+
+/** Called once the role exists: the owner must not hold it, since its settings would then apply to the owner's sessions. */
+async function assertOwnerOutsideApiRole(client: SqlClient): Promise<void> {
+  if (await flag(client, `SELECT pg_has_role(current_user, $1, 'USAGE') AS ok`, [API_ROLE])) {
+    throw new Error(`the migrating role has the privileges of ${API_ROLE}`);
   }
 }
 
@@ -328,55 +357,33 @@ async function run(client: SqlClient, statements: string[]): Promise<void> {
   for (const statement of statements) await client.query(statement);
 }
 
-async function quotedRole(client: SqlClient, name: string): Promise<string | undefined> {
-  const { rows } = await client.query(
-    'SELECT quote_ident(rolname) AS name FROM pg_roles WHERE rolname = $1',
-    [name],
-  );
-  return rows[0] ? String(rows[0].name) : undefined;
-}
-
 /**
- * Bring the job roles and their grants to the state declared in job-roles.ts.
+ * Bring the job roles, the API role, and their grants to the state declared in job-roles.ts.
  * Run as the database owner. Everything runs in one transaction with a
  * search_path of pg_catalog, so no object in another schema can stand in for a
  * function this code calls. Reads the current state first and issues nothing
  * when it already matches. No password is set; the roles cannot log in until
  * rotate-neon-role sets one.
  */
-export async function applyJobRoles(
-  client: SqlClient,
-  options: JobRolesOptions = {},
-): Promise<void> {
+export async function applyJobRoles(client: SqlClient): Promise<void> {
   await withTransaction(client, async (tx) => {
     await tx.query('SET LOCAL search_path = pg_catalog');
-    const apiQuoted = options.apiRole ? await quotedRole(tx, options.apiRole) : undefined;
-    if (options.apiRole && !apiQuoted)
-      throw new Error(`API_ROLE ${options.apiRole} does not exist`);
-    const apiRole = apiQuoted ? { raw: options.apiRole!, quoted: apiQuoted } : undefined;
-    if (apiRole) await assertApiRole(tx, apiRole.raw);
+    await assertApiRoleIsNotOwner(tx);
 
     await run(tx, await planRoles(tx));
+    await assertOwnerOutsideApiRole(tx);
     await run(tx, await planMemberships(tx));
     await run(tx, await planDefaultPrivilegeCleanup(tx));
-    for (const role of JOB_ROLE_NAMES) await run(tx, await planTableGrants(tx, role));
+    for (const role of MANAGED_ROLE_NAMES) await run(tx, await planTableGrants(tx, role));
+    await run(tx, await planPublicTableRevokes(tx));
+    await run(tx, await planPublicDatabase(tx));
+    await run(tx, await planRoleDatabase(tx));
 
-    if (apiRole) {
-      await run(tx, await planApiGrants(tx, apiRole));
-      await run(tx, await planPublicTableRevokes(tx));
-    }
-    await run(tx, await planPublicDatabase(tx, apiRole !== undefined));
-    await run(tx, await planRoleDatabase(tx, apiRole !== undefined));
-
-    if (!apiRole) {
-      options.warn?.(
-        'API_ROLE is not set: skipped the weights handoff, the API role search_path, and the PUBLIC and TEMPORARY revokes',
-      );
-    } else {
-      await run(tx, await planHandoff(tx, apiRole));
-      await assertOwnerOutsideWeightsRole(tx);
-      await run(tx, await planApiSearchPath(tx, apiRole));
-      await verifyEffective(tx);
-    }
+    const api = { raw: API_ROLE, quoted: API_ROLE };
+    await run(tx, await planHandoff(tx, api));
+    await assertOwnerOutsideWeightsRole(tx);
+    await run(tx, await planApiSearchPath(tx, api));
+    await verifyEffective(tx);
+    await verifyApiReader(tx);
   });
 }

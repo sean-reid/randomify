@@ -9,8 +9,6 @@ import { exitCodeFor, migrate } from './migrate-schema.js';
  * that changes the schema. Exits 3 when only the cover-thumb index failed, and 4 when only the job roles failed.
  *
  * DATABASE_URL  Postgres connection string for the corpus
- * API_ROLE      role the web API connects as; it keeps SELECT on the corpus and the
- *               rebuilt weight tables. Unset skips the weights setup with a warning.
  */
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -34,10 +32,7 @@ try {
         queryTimeoutMillis: INDEX_QUERY_TIMEOUT_MS,
       });
       try {
-        await migrate(client, indexClient, {
-          apiRole: process.env.API_ROLE || undefined,
-          warn: console.warn,
-        });
+        await migrate(client, indexClient, true);
         console.log('schema is up to date');
       } finally {
         await Promise.allSettled([client.close(), indexClient.close()]);

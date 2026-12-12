@@ -2,7 +2,7 @@ import { ensureCoverThumbIndex } from '../corpus/cover-thumbs.js';
 import { recordSchemaVersion } from '../corpus/schema-version.js';
 import { applySchema, type SqlClient } from '../corpus/export.js';
 import { applyBacklogSchema } from './backlog.js';
-import { applyJobRoles, type JobRolesOptions } from './job-roles-plan.js';
+import { applyJobRoles } from './job-roles-plan.js';
 import { weightsHandedOff } from './weights-handoff.js';
 import { applyCacheSchema } from './postgres-cache.js';
 
@@ -42,14 +42,14 @@ export function exitCodeFor(error: unknown): number {
  * repeatedly. The schema version is recorded before the cover-thumb index so a
  * stuck build cannot gate the other jobs; a failed build still fails the run.
  * `indexClient` should have no lock timeout, since a concurrent build waits on
- * older transactions. With `jobRoles` set it also applies the per-job roles and
- * their grants, after the index, so a roles failure never gates the jobs; it
+ * older transactions. With `jobRoles` set it also applies the per-job roles, the API
+ * role, and their grants, after the index, so a roles failure never gates the jobs; it
  * needs a role allowed to create roles.
  */
 export async function migrate(
   client: SqlClient,
   indexClient: SqlClient = client,
-  jobRoles?: JobRolesOptions,
+  jobRoles = false,
 ): Promise<void> {
   await applySchema(client, await weightsHandedOff(client));
   await applyBacklogSchema(client);
@@ -63,7 +63,7 @@ export async function migrate(
   }
   if (jobRoles) {
     try {
-      await applyJobRoles(client, jobRoles);
+      await applyJobRoles(client);
     } catch (error) {
       if (indexError === undefined) throw new JobRolesError(error);
       console.error(
