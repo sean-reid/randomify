@@ -1,6 +1,7 @@
 import { applySchema } from '../corpus/export.js';
 import { applyBacklogSchema } from './backlog.js';
 import { createLoadClient } from './db.js';
+import { withJobLock } from './job-lock.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
 import { resolveBacklog } from './resolve-backlog.js';
 import { intEnv, optionalIntEnv } from './env.js';
@@ -23,13 +24,6 @@ if (!databaseUrl) {
 const limit = intEnv('LIMIT', 1000);
 const checkpointSize = optionalIntEnv('CHECKPOINT_SIZE');
 
-// The resolver spends each checkpoint's long Deezer phase doing no DB work. Hit
-// the direct (non-pooler) endpoint with a short idle timeout so the pool drops
-// its connection during that phase and the Neon compute can auto-suspend, rather
-// than billing us for hours held open behind the pooler. The pool reopens a
-// connection transparently on the next write.
-const directUrl = databaseUrl.replace('-pooler.', '.');
-
 // Per-checkpoint liveness ping so the healthcheck can use a tight period and
 // catch a hang mid-drain (run_job only pings at start/end, hours apart).
 const heartbeatUrl = process.env.HEALTHCHECK_URL;
@@ -42,20 +36,24 @@ async function heartbeat(): Promise<void> {
   }
 }
 
-const client = createLoadClient(directUrl, { idleTimeoutMillis: 1_000 });
-try {
-  await applySchema(client);
-  await applyBacklogSchema(client);
-  const cache = new PostgresResolutionCache(client);
-  await cache.init();
+await withJobLock(databaseUrl, 'resolve', async () => {
+  // Each checkpoint's long Deezer phase does no DB work, so the pool drops idle
+  // connections quickly and reopens one on the next write.
+  const client = createLoadClient(databaseUrl, { idleTimeoutMillis: 1_000 });
+  try {
+    await applySchema(client);
+    await applyBacklogSchema(client);
+    const cache = new PostgresResolutionCache(client);
+    await cache.init();
 
-  const summary = await resolveBacklog(client, {
-    limit,
-    cache,
-    onCheckpoint: heartbeat,
-    ...(checkpointSize != null ? { checkpointSize } : {}),
-  });
-  console.log(JSON.stringify(summary, null, 2));
-} finally {
-  await client.close();
-}
+    const summary = await resolveBacklog(client, {
+      limit,
+      cache,
+      onCheckpoint: heartbeat,
+      ...(checkpointSize != null ? { checkpointSize } : {}),
+    });
+    console.log(JSON.stringify(summary, null, 2));
+  } finally {
+    await client.close();
+  }
+});

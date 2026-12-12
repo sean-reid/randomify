@@ -1,6 +1,7 @@
 import { extractMusicBrainz } from '../ingest/musicbrainz.js';
 import { populateBacklog } from './backlog.js';
 import { createLoadClient } from './db.js';
+import { withJobLock } from './job-lock.js';
 import { optionalIntEnv } from './env.js';
 
 /**
@@ -20,13 +21,15 @@ if (!dumpDir || !databaseUrl) {
 }
 const candidateLimit = optionalIntEnv('MB_CANDIDATE_LIMIT');
 
-const client = createLoadClient(databaseUrl);
-try {
-  const recordings = await extractMusicBrainz(dumpDir, candidateLimit);
-  await populateBacklog(client, recordings);
-  console.log(
-    JSON.stringify({ candidates: recordings.length, cap: candidateLimit ?? null }, null, 2),
-  );
-} finally {
-  await client.close();
-}
+await withJobLock(databaseUrl, 'refresh', async () => {
+  const client = createLoadClient(databaseUrl);
+  try {
+    const recordings = await extractMusicBrainz(dumpDir, candidateLimit);
+    await populateBacklog(client, recordings);
+    console.log(
+      JSON.stringify({ candidates: recordings.length, cap: candidateLimit ?? null }, null, 2),
+    );
+  } finally {
+    await client.close();
+  }
+});

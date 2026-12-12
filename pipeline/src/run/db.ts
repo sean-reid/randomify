@@ -11,11 +11,9 @@ export interface LoadClientOptions {
   /** Max pooled connections (default 4). */
   max?: number;
   /**
-   * Close idle connections after this many ms (default: pg's own, ~10s). The
-   * resolver sets this low so the pool drops its connection during the long,
-   * DB-idle Deezer phase between checkpoint writes; with the direct (non-pooler)
-   * endpoint that lets the Neon compute auto-suspend instead of being billed for
-   * hours of waiting. The pool transparently reopens on the next query.
+   * Close idle connections after this many ms (default: pg's own, ~10s), and
+   * let the process exit once the pool drains. The pool reopens on the next
+   * query.
    */
   idleTimeoutMillis?: number;
   /** Give up on opening a connection after this many ms (default 30s, covers a Neon cold start). */
@@ -30,7 +28,16 @@ export interface LoadClientOptions {
   retryDelaysMs?: readonly number[];
 }
 
-const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+export const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+
+/**
+ * The direct endpoint for a Neon connection string. Jobs bypass the pooler:
+ * it runs in transaction mode, which cannot hold a session advisory lock and
+ * gains nothing for a handful of connections.
+ */
+export function directUrl(connectionString: string): string {
+  return connectionString.replace('-pooler.', '.');
+}
 
 /**
  * Open a pooled Postgres client for a load job. A pool (rather than a single
@@ -52,7 +59,8 @@ export function createLoadClient(
   options: LoadClientOptions = {},
 ): LoadClient {
   const pool = new Pool({
-    connectionString,
+    connectionString: directUrl(connectionString),
+    enableChannelBinding: true,
     max: options.max ?? 4,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 30_000,
     query_timeout: options.queryTimeoutMillis ?? 20 * 60_000,
