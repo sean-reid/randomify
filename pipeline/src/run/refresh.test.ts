@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
 import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
 import { makeKeys, serveSignedDump, type Keys, type SignedDump } from '../testing/signed-dump.js';
+import { DEFAULT_SCRATCH_DIR, refreshConfig, runRefreshJob } from './refresh-job.js';
 import { CORE_TABLES, DERIVED_TABLES, runRefresh } from './refresh.js';
 
 const DUMP = '20260101-000000';
@@ -101,5 +102,49 @@ describe('runRefresh', () => {
       /bad scratch/,
     );
     await expect(runRefresh({ ...opts, scratchDir: '/' })).rejects.toThrow(/bad scratch/);
+  });
+});
+
+describe('runRefreshJob', () => {
+  it('reports skipped when another run holds the lock', async () => {
+    const opts = await start(CORE_TABLES, false);
+    await expect(runRefreshJob(opts)).resolves.toBe('skipped');
+  });
+
+  it('reports stopped when the runtime aborts it', async () => {
+    const opts = await start(CORE_TABLES);
+    await expect(runRefreshJob(opts, { signal: AbortSignal.abort() })).resolves.toBe('stopped');
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('rethrows a failure it was not asked to stop for', async () => {
+    const opts = await start(CORE_TABLES.filter((t) => t !== 'recording'));
+    await expect(runRefreshJob(opts)).rejects.toThrow(/missing recording/);
+  });
+});
+
+describe('refreshConfig', () => {
+  it('defaults the scratch directory under the scratch volume', () => {
+    expect(refreshConfig({ DATABASE_URL: 'postgres://x' })).toEqual({
+      databaseUrl: 'postgres://x',
+      scratchDir: DEFAULT_SCRATCH_DIR,
+      candidateLimit: undefined,
+      dump: undefined,
+    });
+  });
+
+  it('reads the cap, the dump and the scratch directory', () => {
+    expect(
+      refreshConfig({
+        DATABASE_URL: 'postgres://x',
+        SCRATCH_DIR: '/tmp/r',
+        MB_CANDIDATE_LIMIT: '1000',
+        MB_DUMP: DUMP,
+      }),
+    ).toEqual({ databaseUrl: 'postgres://x', scratchDir: '/tmp/r', candidateLimit: 1000, dump: DUMP });
+  });
+
+  it('requires DATABASE_URL', () => {
+    expect(() => refreshConfig({})).toThrow(/DATABASE_URL/);
   });
 });

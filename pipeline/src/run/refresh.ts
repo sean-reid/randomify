@@ -39,6 +39,8 @@ export interface RunRefreshOptions {
   dump?: string | undefined;
   /** Stops the run between steps and inside the archive decode loop. */
   signal?: AbortSignal | undefined;
+  /** Called when the job lock is lost. Defaults to exiting the process. */
+  onLost?: ((error: Error) => void) | undefined;
   /** Network overrides for the dump download (test servers). */
   fetch?: Partial<Omit<FetchDumpOptions, 'outDir' | 'archives' | 'dump' | 'signal'>> | undefined;
 }
@@ -96,7 +98,7 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
-  });
+  }, opts.onLost ? { onLost: opts.onLost } : {});
   return result;
 }
 
