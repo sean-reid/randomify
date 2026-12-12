@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -7,9 +6,10 @@ import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMessage, generateKey, readKey, sign } from 'openpgp';
+import { generateKey, readKey } from 'openpgp';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fetchDump, parseSums, verifySignature } from './fetch-dump.js';
+import { detached, makeKeys, sums, type Keys } from '../testing/signed-dump.js';
 import { MUSICBRAINZ_KEY_FINGERPRINT, MUSICBRAINZ_PUBLIC_KEY } from './musicbrainz-key.js';
 
 const DUMP = '20260101-000000';
@@ -20,37 +20,6 @@ const ARCHIVES: Record<string, Buffer> = {
   [DERIVED]: Buffer.alloc(100_000, 'derived '),
 };
 const tlsDir = join(import.meta.dirname, 'fixtures/tls');
-
-interface Keys {
-  armoredKey: string;
-  fingerprint: string;
-  privateKey: Awaited<ReturnType<typeof generateKey>>['privateKey'];
-}
-
-async function makeKeys(): Promise<Keys> {
-  const { privateKey, publicKey } = await generateKey({
-    type: 'ecc',
-    curve: 'ed25519Legacy',
-    userIDs: [{ name: 'test dump key' }],
-    format: 'object',
-  });
-  return { armoredKey: publicKey.armor(), fingerprint: publicKey.getFingerprint(), privateKey };
-}
-
-async function detached(data: Buffer, signer: Keys): Promise<string> {
-  return (await sign({
-    message: await createMessage({ binary: data }),
-    signingKeys: signer.privateKey,
-    detached: true,
-  })) as string;
-}
-
-function sums(files: Record<string, Buffer>): string {
-  return Object.entries(files)
-    .map(([name, buf]) => `${createHash('sha256').update(buf).digest('hex')} *${name}`)
-    .join('\n')
-    .concat('\n');
-}
 
 type Route =
   | Buffer
@@ -215,6 +184,22 @@ describe('fetchDump', () => {
     await expect(run({ idleTimeoutMs: 300 })).rejects.toThrow(/no data/);
     expect(Date.now() - started).toBeLessThan(2000);
     expect(await readdir(outDir)).toEqual([]);
+  });
+
+  it('stops mid-body when aborted, removes the part file, and lets a later fetch run', async () => {
+    const body = ARCHIVES[CORE]!;
+    const { run, outDir } = await setup({
+      extra: { [`/${DUMP}/${CORE}`]: { stallAfter: 50_000, body } },
+    });
+    const controller = new AbortController();
+    const fetching = run({ signal: controller.signal });
+    for (let i = 0; i < 100 && !(await readdir(outDir)).includes(`${CORE}.part`); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    controller.abort();
+    await expect(fetching).rejects.toThrow();
+    expect(await readdir(outDir)).toEqual([]);
+    await expect(run({ archives: [DERIVED] })).resolves.toMatchObject({ dump: DUMP });
   });
 
   describe('signature failures stop before any archive request', () => {

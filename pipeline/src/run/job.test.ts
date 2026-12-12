@@ -201,7 +201,7 @@ describe('job entrypoint', () => {
     for (const args of [['bogus'], []]) {
       const run = await runJob(args, { DATABASE_URL: 'postgres://unused' });
       expect(run.code).toBe(EXIT_CODES.usage);
-      expect(run.stderr).toContain('usage: job <resolve|weights|thumbs>');
+      expect(run.stderr).toContain('usage: job <refresh|resolve|weights|thumbs>');
     }
     expect(hits).toEqual([]);
   });

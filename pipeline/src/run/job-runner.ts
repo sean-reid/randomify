@@ -5,6 +5,7 @@ import { haltDatabase, resetHalt } from './halt.js';
 import { installRedaction } from './redact.js';
 import { notifyFailure, pingHealthcheck } from './notify.js';
 import { isTransientPgError } from './pg-retry.js';
+import { refreshConfig, runRefreshJob } from './refresh-job.js';
 import { resolveConfig, runResolve } from './resolve-job.js';
 import { runThumbs, thumbsConfig } from './thumbs-job.js';
 import { runWeights, weightsConfig } from './weights-job.js';
@@ -19,6 +20,10 @@ const HOUR = 3600;
 
 /** Every job the entrypoint can run, by name. */
 export const JOBS: Readonly<Record<string, JobDefinition>> = {
+  refresh: {
+    capSeconds: 4 * HOUR,
+    run: async (env, runtime) => runRefreshJob(refreshConfig(env), runtime),
+  },
   resolve: {
     capSeconds: 5 * HOUR,
     run: async (env, runtime) => runResolve(resolveConfig(env, 'RESOLVE_LIMIT'), runtime),

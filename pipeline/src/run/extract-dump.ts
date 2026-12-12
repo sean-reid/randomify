@@ -1,0 +1,124 @@
+import { createReadStream } from 'node:fs';
+import { lstat, mkdir, open, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import tar from 'tar-stream';
+import unbzip2 from 'unbzip2-stream';
+
+const TABLE_NAME = /^[a-z_]+$/;
+const MEMBER_DIR = 'mbdump';
+const FILE_MODE = 0o600;
+const READ_CHUNK = 1 << 20;
+
+export interface ExtractDumpOptions {
+  archive: string;
+  outDir: string;
+  /** Table names to extract from mbdump/; extraction fails if one is absent. */
+  required: readonly string[];
+  signal?: AbortSignal;
+}
+
+function checkTables(names: readonly string[]): void {
+  for (const name of names) {
+    if (!TABLE_NAME.test(name)) throw new Error(`bad table name: ${name}`);
+  }
+}
+
+function checkMemberPath(name: string): void {
+  if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) {
+    throw new Error(`archive member has an absolute path: ${name}`);
+  }
+  if (name.split(/[\\/]/).includes('..')) {
+    throw new Error(`archive member escapes the target directory: ${name}`);
+  }
+}
+
+// Decodes through unbzip2-stream, which ignores backpressure on its own.
+function bunzip(): Transform {
+  const decoder = unbzip2();
+  return new Transform({
+    construct(callback) {
+      decoder.on('data', (chunk: Buffer) => this.push(chunk));
+      decoder.on('error', (err) => this.destroy(err));
+      callback();
+    },
+    transform(chunk, _enc, callback) {
+      decoder.write(chunk);
+      callback();
+    },
+    flush(callback) {
+      decoder.once('end', () => callback());
+      decoder.end();
+    },
+  });
+}
+
+async function ensureDir(path: string): Promise<void> {
+  try {
+    await mkdir(path, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  const info = await lstat(path);
+  if (!info.isDirectory()) throw new Error(`${path} is not a plain directory`);
+}
+
+/**
+ * Streams a .tar.bz2 through the decoder and writes only the named
+ * mbdump/<table> members into outDir/mbdump. Returns the tables written.
+ * Any refusal or decode error removes what this call created.
+ */
+export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
+  checkTables(opts.required);
+  const wanted = new Set(opts.required);
+  const dir = join(opts.outDir, MEMBER_DIR);
+  await mkdir(opts.outDir, { recursive: true });
+  await ensureDir(dir);
+
+  const written: string[] = [];
+  const stop = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+  const extract = tar.extract();
+
+  const consume = async (): Promise<void> => {
+    for await (const entry of extract) {
+      const { name, type } = entry.header;
+      checkMemberPath(name);
+      const table = name.startsWith(`${MEMBER_DIR}/`) ? name.slice(MEMBER_DIR.length + 1) : '';
+      if (!wanted.has(table)) {
+        entry.resume();
+        continue;
+      }
+      if (written.includes(table)) throw new Error(`archive has ${name} more than once`);
+      if (type !== 'file') throw new Error(`${name} is a ${type}, not a regular file`);
+      const path = join(dir, table);
+      const handle = await open(path, 'wx', FILE_MODE);
+      written.push(table);
+      await pipeline(entry, handle.createWriteStream(), { signal });
+    }
+  };
+
+  const reading = pipeline(
+    createReadStream(opts.archive, { highWaterMark: READ_CHUNK }),
+    bunzip(),
+    extract,
+    { signal },
+  );
+  const consuming = consume().catch((err: unknown) => {
+    stop.abort(err);
+    throw err;
+  });
+
+  try {
+    const [read, consumed] = await Promise.allSettled([reading, consuming]);
+    if (consumed.status === 'rejected') throw consumed.reason;
+    if (read.status === 'rejected') throw read.reason;
+    const missing = opts.required.filter((t) => !written.includes(t));
+    if (missing.length > 0) throw new Error(`archive is missing ${missing.join(', ')}`);
+  } catch (err) {
+    await Promise.all(written.map((t) => rm(join(dir, t), { force: true })));
+    throw err;
+  }
+  return written;
+}

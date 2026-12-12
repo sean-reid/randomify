@@ -2,34 +2,39 @@ import { extractMusicBrainz } from '../ingest/musicbrainz.js';
 import { populateBacklog } from './backlog.js';
 import { createLoadClient } from './db.js';
 import { withJobLock } from './job-lock.js';
-import { optionalIntEnv } from './env.js';
 
-/**
- * Refresh the candidate backlog from an extracted MusicBrainz dump. Run by the
- * weekly refresh job after it downloads + extracts the tables.
- *
- * MB_DUMP_DIR          directory of extracted mbdump tables
- * DATABASE_URL         Postgres connection string for the corpus
- * MB_CANDIDATE_LIMIT   optional cap on candidates (dev/staging set ~1000 to keep
- *                      the corpus tiny; prod leaves it unset for the full set)
- */
-const dumpDir = process.env.MB_DUMP_DIR;
-const databaseUrl = process.env.DATABASE_URL;
-if (!dumpDir || !databaseUrl) {
-  console.error('MB_DUMP_DIR and DATABASE_URL are required');
-  process.exit(1);
+export interface RefreshBacklogOptions {
+  /** Directory of extracted mbdump tables. */
+  dumpDir: string;
+  databaseUrl: string;
+  /** Cap on candidates; dev and staging keep the corpus tiny with this. */
+  candidateLimit?: number | undefined;
 }
-const candidateLimit = optionalIntEnv(process.env, 'MB_CANDIDATE_LIMIT');
 
-await withJobLock(databaseUrl, 'refresh', async () => {
-  const client = createLoadClient(databaseUrl);
+export interface RefreshBacklogResult {
+  candidates: number;
+  cap: number | null;
+}
+
+/** Rebuild the candidate backlog from an extracted dump. The caller holds the refresh lock. */
+export async function rebuildBacklog(opts: RefreshBacklogOptions): Promise<RefreshBacklogResult> {
+  const client = createLoadClient(opts.databaseUrl);
   try {
-    const recordings = await extractMusicBrainz(dumpDir, candidateLimit);
+    const recordings = await extractMusicBrainz(opts.dumpDir, opts.candidateLimit);
     await populateBacklog(client, recordings);
-    console.log(
-      JSON.stringify({ candidates: recordings.length, cap: candidateLimit ?? null }, null, 2),
-    );
+    return { candidates: recordings.length, cap: opts.candidateLimit ?? null };
   } finally {
     await client.close();
   }
-});
+}
+
+/** rebuildBacklog under the refresh lock; null when another run holds it. */
+export async function refreshBacklog(
+  opts: RefreshBacklogOptions,
+): Promise<RefreshBacklogResult | null> {
+  let result: RefreshBacklogResult | null = null;
+  await withJobLock(opts.databaseUrl, 'refresh', async () => {
+    result = await rebuildBacklog(opts);
+  });
+  return result;
+}
