@@ -656,6 +656,30 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     expect(left[0]!.n).toBe(0);
   });
 
+  it('restores exactly the configured role settings', async () => {
+    await as(roleUrl('job_thumbs'), (c) =>
+      c.query(`ALTER ROLE job_thumbs SET lock_timeout = '1ms'`),
+    );
+    await as(roleUrl(API), (c) => c.query(`ALTER ROLE ${API} SET work_mem = '1GB'`));
+    await migrateAsOwner();
+    const rows = await adminQuery(
+      `SELECT rolname, rolconfig FROM pg_roles WHERE rolname IN ('job_thumbs', '${API}') ORDER BY 1`,
+    );
+    const keys = (name: string): string[] =>
+      ((rows.find((r) => r.rolname === name)!.rolconfig as string[]) ?? [])
+        .map((e) => e.split('=')[0]!)
+        .sort();
+    expect(keys('job_thumbs')).toEqual([
+      'idle_in_transaction_session_timeout',
+      'statement_timeout',
+    ]);
+    expect(keys(API)).toEqual([
+      'idle_in_transaction_session_timeout',
+      'search_path',
+      'statement_timeout',
+    ]);
+  });
+
   it('issues no DDL or grant statement when migrate reruns', async () => {
     const seen: string[] = [];
     await as(ownerUrl(), (c) =>

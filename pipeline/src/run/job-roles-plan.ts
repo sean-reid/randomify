@@ -65,6 +65,14 @@ async function planRoles(client: SqlClient): Promise<string[]> {
       statements.push(`ALTER ROLE ${role} ${ATTRIBUTES} CONNECTION LIMIT ${s.connectionLimit}`);
     }
     const config = new Set(row?.rolconfig ?? []);
+    const expected = new Set(['statement_timeout', 'idle_in_transaction_session_timeout']);
+    if (role === API_ROLE) expected.add('search_path');
+    for (const entry of config) {
+      const key = entry.slice(0, entry.indexOf('='));
+      if (!expected.has(key)) {
+        statements.push(`ALTER ROLE ${role} RESET "${key.replace(/"/g, '""')}"`);
+      }
+    }
     if (!config.has(`statement_timeout=${s.statementTimeout}`)) {
       statements.push(`ALTER ROLE ${role} SET statement_timeout = '${s.statementTimeout}'`);
     }
