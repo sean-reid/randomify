@@ -1,0 +1,105 @@
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
+import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
+import { makeKeys, serveSignedDump, type Keys, type SignedDump } from '../testing/signed-dump.js';
+import { CORE_TABLES, DERIVED_TABLES, runRefresh } from './refresh.js';
+
+const DUMP = '20260101-000000';
+const locked = (value: boolean) => ({ column: 'locked', value: value ? 't' : 'f', oid: BOOL_OID });
+const members = (tables: readonly string[]): Member[] =>
+  tables.map((name) => ({ name: `mbdump/${name}`, data: `${name}\trow\n` }));
+
+let keys: Keys;
+let pg: FakeServer | undefined;
+let dump: SignedDump | undefined;
+let scratch: string;
+let parent: string;
+
+beforeAll(async () => {
+  keys = await makeKeys();
+});
+
+beforeEach(async () => {
+  parent = await mkdtemp(join(tmpdir(), 'refresh-'));
+  scratch = join(parent, 'scratch');
+});
+
+afterEach(async () => {
+  await pg?.close();
+  await new Promise((resolve) => {
+    dump?.server.close(resolve);
+    dump?.server.closeAllConnections();
+    if (!dump) resolve(undefined);
+  });
+  pg = undefined;
+  dump = undefined;
+  await rm(parent, { recursive: true, force: true });
+});
+
+async function start(core: readonly string[], lock = true) {
+  pg = await startFakeServer((_conn, sql) =>
+    sql.includes('pg_try_advisory_lock') ? locked(lock) : 'ok',
+  );
+  dump = await serveSignedDump(
+    DUMP,
+    {
+      'mbdump.tar.bz2': bzip2(await tarBytes(members(core))),
+      'mbdump-derived.tar.bz2': bzip2(await tarBytes(members(DERIVED_TABLES))),
+    },
+    keys,
+  );
+  return {
+    databaseUrl: pg.url,
+    scratchDir: scratch,
+    fetch: {
+      baseUrl: dump.base,
+      allowHttpBase: true,
+      publicKey: keys.armoredKey,
+      fingerprint: keys.fingerprint,
+    },
+  };
+}
+
+const archiveRequests = () => dump!.requests.filter((r) => r.endsWith('.tar.bz2'));
+
+describe('runRefresh', () => {
+  it('does nothing when another run holds the lock', async () => {
+    const opts = await start(CORE_TABLES, false);
+    await expect(runRefresh(opts)).resolves.toBeNull();
+    expect(dump!.requests).toEqual([]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('extracts the core archive, drops it, and removes the scratch when a table is missing', async () => {
+    const opts = await start(CORE_TABLES.filter((t) => t !== 'recording'));
+    await expect(runRefresh(opts)).rejects.toThrow(/missing recording/);
+    expect(archiveRequests()).toEqual([`/${DUMP}/mbdump.tar.bz2`]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('stops before downloading when the signal is already aborted', async () => {
+    const opts = await start(CORE_TABLES);
+    await expect(runRefresh({ ...opts, signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(archiveRequests()).toEqual([]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('empties a leftover scratch directory before starting', async () => {
+    const opts = await start(CORE_TABLES.filter((t) => t !== 'recording'));
+    await mkdir(join(scratch, 'mbdump'), { recursive: true });
+    await writeFile(join(scratch, 'mbdump/artist'), 'stale');
+    await expect(runRefresh(opts)).rejects.toThrow(/missing recording/);
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('refuses a relative or root scratch directory', async () => {
+    const opts = await start(CORE_TABLES);
+    await expect(runRefresh({ ...opts, scratchDir: 'relative/dir' })).rejects.toThrow(
+      /bad scratch/,
+    );
+    await expect(runRefresh({ ...opts, scratchDir: '/' })).rejects.toThrow(/bad scratch/);
+  });
+});
