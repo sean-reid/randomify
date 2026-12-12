@@ -101,7 +101,8 @@ export async function startFakeServer(
     const silent = onConnect(conn) === 'silent';
     let buffer = Buffer.alloc(0);
     let started = false;
-    let pending: { sql: string; action: Reply | undefined } | undefined;
+    let pending:
+      { sql: string; action: Reply | undefined; executed: Promise<void> | undefined } | undefined;
     socket.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       for (;;) {
@@ -134,7 +135,7 @@ export async function startFakeServer(
         if (type === 'P' || type === 'B' || type === 'D' || type === 'E' || type === 'S') {
           if (type === 'P') {
             const sql = body.subarray(body.indexOf(0) + 1, body.indexOf(0, body.indexOf(0) + 1));
-            pending = { sql: sql.toString(), action: undefined };
+            pending = { sql: sql.toString(), action: undefined, executed: undefined };
             state.queries.push({ conn, sql: pending.sql });
             pending.action = reply(conn, pending.sql);
             if (pending.action === 'drop') return void socket.destroy();
@@ -148,9 +149,16 @@ export async function startFakeServer(
             if (type === 'S') socket.write(readyForQuery);
           } else if (type === 'B') socket.write(bindComplete);
           else if (type === 'D') socket.write(isRow ? singleRow(action)[0]! : noData);
-          else if (type === 'E')
+          else if (type === 'E' && typeof action === 'object' && 'delayMs' in action) {
+            pending.executed = new Promise((resolve) =>
+              setTimeout(() => {
+                socket.write(commandComplete);
+                resolve();
+              }, action.delayMs),
+            );
+          } else if (type === 'E')
             socket.write(isRow ? Buffer.concat(singleRow(action).slice(1)) : commandComplete);
-          else socket.write(readyForQuery);
+          else void (pending.executed ?? Promise.resolve()).then(() => socket.write(readyForQuery));
           continue;
         }
         if (type !== 'Q') continue;
