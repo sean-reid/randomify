@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { join } from 'node:path';
@@ -15,6 +15,8 @@ const DUMP_NAME = /^\d{8}-\d{6}$/;
 const ARCHIVE_NAME = /^[A-Za-z0-9._-]+$/;
 const MAX_REDIRECTS = 5;
 const SMALL_FILE_LIMIT = 1 << 20;
+const DEFAULT_IDLE_MS = 60_000;
+export const PART_SUFFIX = '.part';
 
 export interface FetchDumpOptions {
   outDir: string;
@@ -27,6 +29,18 @@ export interface FetchDumpOptions {
   fingerprint?: string;
   /** Permit a plain-HTTP baseUrl (loopback test servers). Redirects must still be HTTPS. */
   allowHttpBase?: boolean;
+  /** PEM CA certificate(s) trusted in addition to the system roots (test servers). */
+  tlsCa?: string;
+  /** Abort a request after this long without data. */
+  idleTimeoutMs?: number;
+  /** Called with the resolved dump name before anything is downloaded. */
+  onDump?: (dump: string) => void;
+}
+
+interface Net {
+  allowHttp: boolean;
+  ca: string | undefined;
+  idleMs: number;
 }
 
 export interface FetchedDump {
@@ -34,21 +48,37 @@ export interface FetchedDump {
   files: Record<string, string>;
 }
 
-function open(url: URL, allowHttp: boolean): Promise<IncomingMessage> {
+function open(url: URL, allowHttp: boolean, net: Net): Promise<IncomingMessage> {
   const secure = url.protocol === 'https:';
   if (!secure && !(allowHttp && url.protocol === 'http:')) {
     return Promise.reject(new Error(`refusing non-HTTPS URL ${url.href}`));
   }
   return new Promise((resolve, reject) => {
-    const req = secure ? httpsGet(url, { minVersion: 'TLSv1.2' }, resolve) : httpGet(url, resolve);
+    let response: IncomingMessage | undefined;
+    const onResponse = (res: IncomingMessage) => {
+      response = res;
+      resolve(res);
+    };
+    const req = secure
+      ? httpsGet(
+          url,
+          { minVersion: 'TLSv1.2', timeout: net.idleMs, ...(net.ca ? { ca: net.ca } : {}) },
+          onResponse,
+        )
+      : httpGet(url, { timeout: net.idleMs }, onResponse);
+    req.on('timeout', () => {
+      const err = new Error(`no data from ${url.href} for ${net.idleMs}ms`);
+      if (response) response.destroy(err);
+      else req.destroy(err);
+    });
     req.on('error', reject);
   });
 }
 
-async function request(start: URL, allowHttpStart: boolean): Promise<IncomingMessage> {
+async function request(start: URL, net: Net): Promise<IncomingMessage> {
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await open(url, hop === 0 && allowHttpStart);
+    const res = await open(url, hop === 0 && net.allowHttp, net);
     const status = res.statusCode ?? 0;
     if (status >= 300 && status < 400 && res.headers.location) {
       res.resume();
@@ -64,8 +94,8 @@ async function request(start: URL, allowHttpStart: boolean): Promise<IncomingMes
   throw new Error(`too many redirects fetching ${start.href}`);
 }
 
-async function fetchSmall(url: URL, allowHttp: boolean): Promise<Buffer> {
-  const res = await request(url, allowHttp);
+async function fetchSmall(url: URL, net: Net): Promise<Buffer> {
+  const res = await request(url, net);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of res as AsyncIterable<Buffer>) {
@@ -85,17 +115,24 @@ export async function verifySignature(
   armoredKey: string,
   fingerprint: string,
 ): Promise<void> {
-  const key = await readKey({ armoredKey });
-  if (key.getFingerprint().toUpperCase() !== fingerprint.toUpperCase()) {
-    throw new Error('public key does not match the pinned fingerprint');
+  try {
+    const key = await readKey({ armoredKey });
+    if (key.getFingerprint().toUpperCase() !== fingerprint.toUpperCase()) {
+      throw new Error('public key does not match the pinned fingerprint');
+    }
+    const { signatures } = await verify({
+      message: await createMessage({ binary: data }),
+      signature: await readSignature({ armoredSignature }),
+      verificationKeys: key,
+    });
+    if (signatures.length === 0) throw new Error('signature file holds no signature');
+    for (const sig of signatures) await sig.verified;
+  } catch (err) {
+    throw new Error(
+      `signature verification failed: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
   }
-  const { signatures } = await verify({
-    message: await createMessage({ binary: data }),
-    signature: await readSignature({ armoredSignature }),
-    verificationKeys: key,
-  });
-  if (signatures.length === 0) throw new Error('signature file holds no signature');
-  for (const sig of signatures) await sig.verified;
 }
 
 export function parseSums(text: string): Map<string, string> {
@@ -104,20 +141,17 @@ export function parseSums(text: string): Map<string, string> {
     if (!line.trim()) continue;
     const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
     if (!m) throw new Error(`malformed SHA256SUMS line: ${JSON.stringify(line)}`);
+    if (sums.has(m[2]!)) throw new Error(`duplicate SHA256SUMS entry for ${m[2]}`);
     sums.set(m[2]!, m[1]!);
   }
   return sums;
 }
 
-async function downloadVerified(
-  url: URL,
-  dest: string,
-  expected: string,
-  allowHttp: boolean,
-): Promise<void> {
+async function downloadVerified(url: URL, dest: string, expected: string, net: Net): Promise<void> {
+  const part = `${dest}${PART_SUFFIX}`;
   const hash = createHash('sha256');
   try {
-    const res = await request(url, allowHttp);
+    const res = await request(url, net);
     await pipeline(
       res,
       async function* (source: AsyncIterable<Buffer>) {
@@ -126,21 +160,26 @@ async function downloadVerified(
           yield chunk;
         }
       },
-      createWriteStream(dest),
+      createWriteStream(part, { flags: 'wx' }),
     );
     const actual = hash.digest('hex');
     if (actual !== expected) {
       throw new Error(`sha256 mismatch for ${url.pathname}: expected ${expected}, got ${actual}`);
     }
+    await rename(part, dest);
   } catch (err) {
-    await rm(dest, { force: true });
+    await rm(part, { force: true });
     throw err;
   }
 }
 
 export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
   const base = (opts.baseUrl ?? DUMP_BASE_URL).replace(/\/+$/, '');
-  const allowHttp = opts.allowHttpBase ?? false;
+  const net: Net = {
+    allowHttp: opts.allowHttpBase ?? false,
+    ca: opts.tlsCa,
+    idleMs: opts.idleTimeoutMs ?? DEFAULT_IDLE_MS,
+  };
   const archives = opts.archives ?? DEFAULT_ARCHIVES;
   for (const name of archives) {
     if (!ARCHIVE_NAME.test(name) || name.startsWith('.'))
@@ -148,12 +187,13 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
   }
 
   const dump =
-    opts.dump ?? (await fetchSmall(new URL(`${base}/LATEST`), allowHttp)).toString('utf8').trim();
+    opts.dump ?? (await fetchSmall(new URL(`${base}/LATEST`), net)).toString('utf8').trim();
   if (!DUMP_NAME.test(dump)) throw new Error(`unexpected dump name ${JSON.stringify(dump)}`);
+  opts.onDump?.(dump);
   const dir = `${base}/${dump}`;
 
-  const sums = await fetchSmall(new URL(`${dir}/SHA256SUMS`), allowHttp);
-  const sig = await fetchSmall(new URL(`${dir}/SHA256SUMS.asc`), allowHttp);
+  const sums = await fetchSmall(new URL(`${dir}/SHA256SUMS`), net);
+  const sig = await fetchSmall(new URL(`${dir}/SHA256SUMS.asc`), net);
   await verifySignature(
     sums,
     sig.toString('utf8'),
@@ -162,16 +202,19 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
   );
   const expected = parseSums(sums.toString('utf8'));
 
+  for (const name of archives) {
+    if (!expected.has(name)) throw new Error(`${name} is not listed in SHA256SUMS`);
+  }
+
   await mkdir(opts.outDir, { recursive: true });
   const files: Record<string, string> = {};
   const written: string[] = [];
   try {
     for (const name of archives) {
-      const want = expected.get(name);
-      if (!want) throw new Error(`${name} is not listed in SHA256SUMS`);
+      const want = expected.get(name)!;
       const dest = join(opts.outDir, name);
       written.push(dest);
-      await downloadVerified(new URL(`${dir}/${name}`), dest, want, allowHttp);
+      await downloadVerified(new URL(`${dir}/${name}`), dest, want, net);
       files[name] = dest;
     }
   } catch (err) {
@@ -179,4 +222,10 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
     throw err;
   }
   return { dump, files };
+}
+
+export async function removePartFiles(dir: string): Promise<void> {
+  for (const f of await readdir(dir)) {
+    if (f.endsWith(PART_SUFFIX)) await rm(join(dir, f), { force: true });
+  }
 }

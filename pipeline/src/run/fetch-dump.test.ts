@@ -1,21 +1,24 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMessage, generateKey, sign } from 'openpgp';
+import { createMessage, generateKey, readKey, sign } from 'openpgp';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { fetchDump, parseSums, verifySignature } from './fetch-dump.js';
+import { fetchDump, parseSums, removePartFiles, verifySignature } from './fetch-dump.js';
 import { MUSICBRAINZ_KEY_FINGERPRINT, MUSICBRAINZ_PUBLIC_KEY } from './musicbrainz-key.js';
-import { readKey } from 'openpgp';
 
 const DUMP = '20260101-000000';
+const CORE = 'mbdump.tar.bz2';
+const DERIVED = 'mbdump-derived.tar.bz2';
 const ARCHIVES: Record<string, Buffer> = {
-  'mbdump.tar.bz2': Buffer.alloc(300_000, 'core-dump-bytes '),
-  'mbdump-derived.tar.bz2': Buffer.alloc(100_000, 'derived '),
+  [CORE]: Buffer.alloc(300_000, 'core-dump-bytes '),
+  [DERIVED]: Buffer.alloc(100_000, 'derived '),
 };
+const tlsDir = join(import.meta.dirname, 'fixtures/tls');
 
 interface Keys {
   armoredKey: string;
@@ -30,11 +33,7 @@ async function makeKeys(): Promise<Keys> {
     userIDs: [{ name: 'test dump key' }],
     format: 'object',
   });
-  return {
-    armoredKey: publicKey.armor(),
-    fingerprint: publicKey.getFingerprint(),
-    privateKey,
-  };
+  return { armoredKey: publicKey.armor(), fingerprint: publicKey.getFingerprint(), privateKey };
 }
 
 async function detached(data: Buffer, signer: Keys): Promise<string> {
@@ -52,10 +51,24 @@ function sums(files: Record<string, Buffer>): string {
     .concat('\n');
 }
 
-type Routes = Record<string, Buffer | string | { redirect: string }>;
+type Route =
+  | Buffer
+  | string
+  | { redirect: string }
+  | { cutAfter: number; body: Buffer }
+  | { stallAfter: number; body: Buffer };
+type Routes = Record<string, Route>;
 
-async function serve(routes: Routes): Promise<{ server: Server; base: string }> {
-  const server = createServer((req, res) => {
+interface Served {
+  server: Server;
+  base: string;
+  requests: string[];
+}
+
+async function serve(routes: Routes, tls = false): Promise<Served> {
+  const requests: string[] = [];
+  const handler: Parameters<typeof createServer>[1] = (req, res) => {
+    requests.push(req.url ?? '');
     const route = routes[req.url ?? ''];
     if (route === undefined) {
       res.statusCode = 404;
@@ -64,12 +77,32 @@ async function serve(routes: Routes): Promise<{ server: Server; base: string }> 
       res.statusCode = 302;
       res.setHeader('location', route.redirect);
       res.end();
+    } else if (typeof route === 'object' && 'cutAfter' in route) {
+      res.writeHead(200, { 'content-length': route.body.length });
+      res.write(route.body.subarray(0, route.cutAfter), () => req.socket.destroy());
+    } else if (typeof route === 'object' && 'stallAfter' in route) {
+      res.writeHead(200, { 'content-length': route.body.length });
+      res.write(route.body.subarray(0, route.stallAfter));
     } else {
       res.end(route);
     }
-  });
+  };
+  const server = tls
+    ? createTlsServer(
+        {
+          key: readFileSync(join(tlsDir, 'key.pem')),
+          cert: readFileSync(join(tlsDir, 'cert.pem')),
+        },
+        handler,
+      )
+    : createServer(handler);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  const scheme = tls ? 'https' : 'http';
+  return {
+    server,
+    base: `${scheme}://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    requests,
+  };
 }
 
 describe('fetchDump', () => {
@@ -84,36 +117,60 @@ describe('fetchDump', () => {
   });
 
   afterEach(async () => {
-    await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+    await Promise.all(
+      servers.splice(0).map(
+        (s) =>
+          new Promise((r) => {
+            s.close(r);
+            s.closeAllConnections();
+          }),
+      ),
+    );
     await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
   });
 
-  async function setup(
-    opts: {
-      signedBy?: Keys;
-      archives?: Record<string, Buffer>;
-      sumsOf?: Record<string, Buffer>;
-    } = {},
-  ) {
-    const archives = opts.archives ?? ARCHIVES;
-    const sumsText = Buffer.from(sums(opts.sumsOf ?? ARCHIVES));
+  async function start(routes: Routes, tls = false): Promise<Served> {
+    const served = await serve(routes, tls);
+    servers.push(served.server);
+    return served;
+  }
+
+  interface SetupOptions {
+    signedBy?: Keys;
+    /** Bytes served for each archive. */
+    archives?: Record<string, Buffer>;
+    /** Archives listed in the (signed) SHA256SUMS. */
+    listed?: Record<string, Buffer>;
+    /** SHA256SUMS bytes served, when different from what was signed. */
+    servedSums?: Buffer;
+    extra?: Routes;
+    tls?: boolean;
+  }
+
+  async function setup(o: SetupOptions = {}) {
+    const signedSums = Buffer.from(sums(o.listed ?? ARCHIVES));
     const routes: Routes = {
       '/LATEST': `${DUMP}\n`,
-      [`/${DUMP}/SHA256SUMS`]: sumsText,
-      [`/${DUMP}/SHA256SUMS.asc`]: await detached(sumsText, opts.signedBy ?? signer),
+      [`/${DUMP}/SHA256SUMS`]: o.servedSums ?? signedSums,
+      [`/${DUMP}/SHA256SUMS.asc`]: await detached(signedSums, o.signedBy ?? signer),
+      ...o.extra,
     };
-    for (const [name, buf] of Object.entries(archives)) routes[`/${DUMP}/${name}`] = buf;
-    const { server, base } = await serve(routes);
-    servers.push(server);
+    for (const [name, buf] of Object.entries(o.archives ?? ARCHIVES)) {
+      routes[`/${DUMP}/${name}`] ??= buf;
+    }
+    const { base, requests } = await start(routes, o.tls);
     const outDir = await mkdtemp(join(tmpdir(), 'fetch-dump-'));
     dirs.push(outDir);
     return {
       outDir,
+      requests,
+      archiveRequests: () => requests.filter((r) => r.endsWith('.tar.bz2')),
       run: (extra: Partial<Parameters<typeof fetchDump>[0]> = {}) =>
         fetchDump({
           outDir,
           baseUrl: base,
-          allowHttpBase: true,
+          allowHttpBase: !o.tls,
+          ...(o.tls ? { tlsCa: readFileSync(join(tlsDir, 'cert.pem'), 'utf8') } : {}),
           publicKey: signer.armoredKey,
           fingerprint: signer.fingerprint,
           ...extra,
@@ -123,59 +180,119 @@ describe('fetchDump', () => {
 
   it('downloads both archives for LATEST when everything verifies', async () => {
     const { run, outDir } = await setup();
-    const result = await run();
+    const seen: string[] = [];
+    const result = await run({ onDump: (d) => seen.push(d) });
     expect(result.dump).toBe(DUMP);
+    expect(seen).toEqual([DUMP]);
     expect((await readdir(outDir)).sort()).toEqual(Object.keys(ARCHIVES).sort());
-    expect((await stat(result.files['mbdump.tar.bz2']!)).size).toBe(300_000);
+    expect((await stat(result.files[CORE]!)).size).toBe(300_000);
   });
 
-  it('fails and deletes the partial file when an archive byte is flipped', async () => {
-    const bad = Buffer.from(ARCHIVES['mbdump-derived.tar.bz2']!);
+  it('fails and leaves no files when an archive byte is flipped', async () => {
+    const bad = Buffer.from(ARCHIVES[DERIVED]!);
     bad[1234] = (bad[1234] ?? 0) ^ 0xff;
-    const { run, outDir } = await setup({
-      archives: { ...ARCHIVES, 'mbdump-derived.tar.bz2': bad },
-    });
+    const { run, outDir } = await setup({ archives: { ...ARCHIVES, [DERIVED]: bad } });
     await expect(run()).rejects.toThrow(/sha256 mismatch/);
     expect(await readdir(outDir)).toEqual([]);
   });
 
-  it('fails when SHA256SUMS was signed by a different key', async () => {
-    const { run, outDir } = await setup({ signedBy: other });
+  it('leaves nothing under the final name or as a part file when the body is cut off', async () => {
+    const body = ARCHIVES[CORE]!;
+    const { run, outDir } = await setup({
+      extra: { [`/${DUMP}/${CORE}`]: { cutAfter: 100_000, body } },
+    });
     await expect(run()).rejects.toThrow();
     expect(await readdir(outDir)).toEqual([]);
   });
 
-  it('fails when the verifying key is not the one that signed', async () => {
-    const { run } = await setup();
-    await expect(
-      run({ publicKey: other.armoredKey, fingerprint: other.fingerprint }),
-    ).rejects.toThrow();
+  it('times out a stalled body and cleans up', async () => {
+    const body = ARCHIVES[CORE]!;
+    const { run, outDir } = await setup({
+      extra: { [`/${DUMP}/${CORE}`]: { stallAfter: 50_000, body } },
+    });
+    const started = Date.now();
+    await expect(run({ idleTimeoutMs: 300 })).rejects.toThrow(/no data/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(await readdir(outDir)).toEqual([]);
   });
 
-  it('fails when the supplied key does not match the pinned fingerprint', async () => {
-    const { run } = await setup();
-    await expect(run({ fingerprint: other.fingerprint })).rejects.toThrow(/pinned fingerprint/);
+  describe('signature failures stop before any archive request', () => {
+    it('SHA256SUMS tampered after signing', async () => {
+      const tampered = { ...ARCHIVES, [CORE]: Buffer.from('evil') };
+      const s = await setup({
+        archives: tampered,
+        servedSums: Buffer.from(sums(tampered)),
+      });
+      await expect(s.run()).rejects.toThrow(/signature verification failed/);
+      expect(s.archiveRequests()).toEqual([]);
+      expect(await readdir(s.outDir)).toEqual([]);
+    });
+
+    it('signed by a different key', async () => {
+      const s = await setup({ signedBy: other });
+      await expect(s.run()).rejects.toThrow(/signature verification failed/);
+      expect(s.archiveRequests()).toEqual([]);
+    });
+
+    it('verifying key is not the signer', async () => {
+      const s = await setup();
+      await expect(
+        s.run({ publicKey: other.armoredKey, fingerprint: other.fingerprint }),
+      ).rejects.toThrow(/signature verification failed/);
+      expect(s.archiveRequests()).toEqual([]);
+    });
+
+    it('supplied key does not match the pinned fingerprint', async () => {
+      const s = await setup();
+      await expect(s.run({ fingerprint: other.fingerprint })).rejects.toThrow(
+        /signature verification failed.*pinned fingerprint/,
+      );
+      expect(s.archiveRequests()).toEqual([]);
+    });
+
+    it('signature is not a signature', async () => {
+      const s = await setup({ extra: { [`/${DUMP}/SHA256SUMS.asc`]: 'garbage' } });
+      await expect(s.run()).rejects.toThrow(/signature verification failed/);
+      expect(s.archiveRequests()).toEqual([]);
+    });
   });
 
-  it('fails when SHA256SUMS was tampered after signing', async () => {
-    const tampered = { ...ARCHIVES, 'mbdump.tar.bz2': Buffer.from('evil') };
-    const { run } = await setup({ archives: tampered, sumsOf: tampered });
-    const sumsText = Buffer.from(sums(ARCHIVES));
-    const routes: Routes = {
-      '/LATEST': DUMP,
-      [`/${DUMP}/SHA256SUMS`]: Buffer.from(sums(tampered)),
-      [`/${DUMP}/SHA256SUMS.asc`]: await detached(sumsText, signer),
-    };
-    const { server, base } = await serve(routes);
-    servers.push(server);
-    await expect(run({ baseUrl: base })).rejects.toThrow();
+  it('fails before downloading when an archive is not listed in SHA256SUMS', async () => {
+    const s = await setup({ listed: { [CORE]: ARCHIVES[CORE]! } });
+    await expect(s.run()).rejects.toThrow(/not listed in SHA256SUMS/);
+    expect(s.archiveRequests()).toEqual([]);
+  });
+
+  it('follows a relative redirect over HTTPS', async () => {
+    const s = await setup({
+      tls: true,
+      extra: { '/LATEST': { redirect: '/moved/LATEST' }, '/moved/LATEST': DUMP },
+    });
+    const result = await s.run();
+    expect(result.dump).toBe(DUMP);
+    expect(s.requests.slice(0, 2)).toEqual(['/LATEST', '/moved/LATEST']);
+  });
+
+  it('gives up after the redirect limit', async () => {
+    const s = await setup({ tls: true, extra: { '/LATEST': { redirect: '/LATEST' } } });
+    await expect(s.run()).rejects.toThrow(/too many redirects/);
+    expect(s.requests).toHaveLength(6);
+  });
+
+  it('follows a redirect to HTTPS and checks its certificate', async () => {
+    const tls = await start({ '/LATEST': DUMP }, true);
+    const { base } = await start({ '/LATEST': { redirect: `${tls.base}/LATEST` } });
+    const s = await setup();
+    const ca = readFileSync(join(tlsDir, 'cert.pem'), 'utf8');
+    await expect(s.run({ baseUrl: base, tlsCa: ca })).rejects.toThrow(/SHA256SUMS returned 404/);
+    expect(tls.requests).toEqual(['/LATEST']);
+    await expect(s.run({ baseUrl: base })).rejects.toThrow(/self.signed|certificate/i);
   });
 
   it('refuses a redirect to a non-HTTPS URL', async () => {
-    const { server, base } = await serve({ '/LATEST': { redirect: 'http://127.0.0.1:9/LATEST' } });
-    servers.push(server);
-    const { run } = await setup();
-    await expect(run({ baseUrl: base })).rejects.toThrow(/non-HTTPS/);
+    const { base } = await start({ '/LATEST': { redirect: 'http://127.0.0.1:9/LATEST' } });
+    const s = await setup();
+    await expect(s.run({ baseUrl: base })).rejects.toThrow(/non-HTTPS/);
   });
 
   it('refuses a plain-HTTP base by default', async () => {
@@ -184,10 +301,9 @@ describe('fetchDump', () => {
   });
 
   it('rejects a LATEST value that is not a dump name', async () => {
-    const { server, base } = await serve({ '/LATEST': '../../etc' });
-    servers.push(server);
-    const { run } = await setup();
-    await expect(run({ baseUrl: base })).rejects.toThrow(/unexpected dump name/);
+    const { base } = await start({ '/LATEST': '../../etc' });
+    const s = await setup();
+    await expect(s.run({ baseUrl: base })).rejects.toThrow(/unexpected dump name/);
   });
 });
 
@@ -214,7 +330,18 @@ describe('real MusicBrainz release', () => {
     bad[0] = bad[0] === 0x30 ? 0x31 : 0x30;
     await expect(
       verifySignature(bad, sig, MUSICBRAINZ_PUBLIC_KEY, MUSICBRAINZ_KEY_FINGERPRINT),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/signature verification failed/);
+  });
+
+  it('parses to the published archive hashes', () => {
+    const parsed = parseSums(sumsFile.toString('utf8'));
+    expect(parsed.size).toBe(10);
+    expect(parsed.get('mbdump.tar.bz2')).toBe(
+      '4bb84082a932d0732a518b04cfd211373c6f89d50737618fd5a2861eb5870ce7',
+    );
+    expect(parsed.get('mbdump-derived.tar.bz2')).toBe(
+      'b164b4a36c8cc85681617466d412535d112d213ed8c2ecfcbf716b861d0bd24d',
+    );
   });
 });
 
@@ -223,5 +350,21 @@ describe('parseSums', () => {
     const h = 'a'.repeat(64);
     expect(parseSums(`${h} *x.tar.bz2\n`).get('x.tar.bz2')).toBe(h);
     expect(() => parseSums('nope\n')).toThrow(/malformed/);
+  });
+
+  it('rejects a duplicate file name', () => {
+    const line = (h: string) => `${h.repeat(64)} *x.tar.bz2\n`;
+    expect(() => parseSums(line('a') + line('b'))).toThrow(/duplicate/);
+  });
+});
+
+describe('removePartFiles', () => {
+  it('removes only .part files', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fetch-dump-'));
+    await writeFile(join(dir, 'a.tar.bz2.part'), 'x');
+    await writeFile(join(dir, 'b.tar.bz2'), 'x');
+    await removePartFiles(dir);
+    expect(await readdir(dir)).toEqual(['b.tar.bz2']);
+    await rm(dir, { recursive: true });
   });
 });

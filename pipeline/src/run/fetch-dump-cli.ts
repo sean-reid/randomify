@@ -1,4 +1,4 @@
-import { DEFAULT_ARCHIVES, fetchDump } from './fetch-dump.js';
+import { DEFAULT_ARCHIVES, fetchDump, removePartFiles } from './fetch-dump.js';
 
 /**
  * Download and verify the MusicBrainz dump archives.
@@ -19,10 +19,17 @@ if (!outDir) {
   process.exit(1);
 }
 
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    void removePartFiles(outDir).finally(() => process.exit(1));
+  });
+}
+
 try {
   const result = await fetchDump({
     outDir,
     ...(dump ? { dump } : {}),
+    onDump: (name) => console.log(`dump ${name}`),
     archives: archives.length > 0 ? archives : DEFAULT_ARCHIVES,
   });
   console.log(JSON.stringify(result, null, 2));
