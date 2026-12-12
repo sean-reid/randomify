@@ -1,10 +1,15 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   RotateError,
+  describeApiDryRun,
   describeDryRun,
+  hyperdriveId,
+  hyperdriveInstructions,
+  rotateApi,
   jobDatabaseUrl,
   parameterName,
   readDatabaseUrl,
@@ -195,5 +200,128 @@ describe('describeDryRun', () => {
     expect(text).toContain('job_weights');
     expect(text).not.toContain('owner-secret');
     expect(text).not.toContain('owner:');
+  });
+});
+
+describe('rotateApi', () => {
+  const scratch = (): string => join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');
+  const apiDeps = (
+    overrides: Partial<Pick<RotateDeps, 'setRolePassword' | 'checkLogin'>> = {},
+  ): Pick<RotateDeps, 'setRolePassword' | 'checkLogin'> & { verifiers: string[] } => {
+    const verifiers: string[] = [];
+    return {
+      verifiers,
+      setRolePassword: (_role, verifier) => {
+        verifiers.push(verifier);
+        return Promise.resolve();
+      },
+      checkLogin: () => Promise.resolve('api_reader'),
+      ...overrides,
+    };
+  };
+
+  it('writes the URL to a new owner-only file and logs no secret', async () => {
+    const out = scratch();
+    const deps = apiDeps();
+    const logs: string[] = [];
+    await rotateApi(
+      { environment: 'staging', ownerUrl: OWNER, out, log: (m) => logs.push(m) },
+      deps,
+    );
+    const url = new URL(readFileSync(out, 'utf8').trim());
+    expect(statSync(out).mode & 0o777).toBe(0o600);
+    expect(url.username).toBe('api_reader');
+    expect(url.host).toBe('ep-cool-123.us-west-2.aws.neon.tech');
+    const password = url.password;
+    expect(deps.verifiers[0]).toBe(scramVerifier(password, saltOf(deps.verifiers[0]!)));
+    expect(logs.join('\n')).not.toContain(password);
+    expect(logs.join('\n')).not.toContain('owner-secret');
+  });
+
+  it('refuses to overwrite and leaves the role and the file alone', async () => {
+    const out = scratch();
+    writeFileSync(out, 'keep me\n');
+    const deps = apiDeps();
+    await expect(rotateApi({ environment: 'staging', ownerUrl: OWNER, out }, deps)).rejects.toThrow(
+      /could not create .*Nothing changed/s,
+    );
+    expect(deps.verifiers).toEqual([]);
+    expect(readFileSync(out, 'utf8')).toBe('keep me\n');
+  });
+
+  it('removes the file when the password cannot be set', async () => {
+    const out = scratch();
+    const deps = apiDeps({
+      setRolePassword: () => Promise.reject(new Error('role does not exist')),
+    });
+    await expect(rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps)).rejects.toThrow(
+      /could not set the password.*role does not exist/s,
+    );
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('keeps the file and scrubs secrets when the login check fails', async () => {
+    const out = scratch();
+    const deps = apiDeps({
+      checkLogin: (url) => Promise.reject(new Error(`cannot reach ${url}`)),
+    });
+    const error = (await rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps).then(
+      () => new Error('did not fail'),
+      (e: unknown) => e,
+    )) as Error;
+    const password = new URL(readFileSync(out, 'utf8').trim()).password;
+    expect(error.message).toMatch(/login with that URL failed/);
+    expect(error.message).not.toContain(password);
+    expect(error.message).toContain('[redacted]');
+  });
+
+  it('dry run names the steps and holds no credentials', () => {
+    const text = describeApiDryRun({ environment: 'staging', ownerUrl: OWNER, out: '/tmp/x' }).join(
+      '\n',
+    );
+    expect(text).toContain('api_reader');
+    expect(text).toContain('/tmp/x');
+    expect(text).not.toContain('owner-secret');
+  });
+});
+
+function saltOf(verifier: string): Buffer {
+  return Buffer.from(verifier.split('$')[1]!.split(':')[1]!, 'base64');
+}
+
+describe('hyperdriveId', () => {
+  const toml = readFileSync(new URL('../../../apps/api/wrangler.toml', import.meta.url), 'utf8');
+
+  it('finds a distinct id for each environment in the API config', () => {
+    const ids = (['dev', 'staging', 'production'] as const).map((e) => hyperdriveId(toml, e));
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(ids).size).toBe(3);
+    expect(toml).toContain(`id = "${ids[1]}"`);
+  });
+
+  it('reads the id under its own header only', () => {
+    const text =
+      '[[hyperdrive]]\nbinding = "H"\n[[env.staging.hyperdrive]]\nid = "' + 'a'.repeat(32) + '"\n';
+    expect(hyperdriveId(text, 'staging')).toBe('a'.repeat(32));
+    expect(() => hyperdriveId(text, 'dev')).toThrow(/no \[\[hyperdrive\]\] id/);
+    expect(() => hyperdriveId(text, 'production')).toThrow(/env\.production\.hyperdrive/);
+  });
+});
+
+describe('hyperdriveInstructions', () => {
+  it('names the update command and extracts the password from the file by itself', () => {
+    const out = join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');
+    const password = 'Ab-_0123456789xyzXYZ';
+    writeFileSync(
+      out,
+      `postgres://api_reader:${password}@host.example/neondb?sslmode=verify-full\n`,
+    );
+    const lines = hyperdriveInstructions('b'.repeat(32), out);
+    const command = lines.find((l) => l.includes('hyperdrive update'))!;
+    expect(command).toContain(`hyperdrive update ${'b'.repeat(32)} --origin-user api_reader`);
+    expect(lines.join('\n')).not.toContain(password);
+    const substitution = /--origin-password (.*)$/.exec(command)![1]!;
+    const echoed = execFileSync('sh', ['-c', `printf %s ${substitution}`], { encoding: 'utf8' });
+    expect(echoed).toBe(password);
   });
 });

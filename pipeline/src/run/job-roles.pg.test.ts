@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SqlClient } from '../corpus/export.js';
@@ -22,7 +24,7 @@ import { applyJobRoles } from './job-roles-plan.js';
 import { JobRolesError, exitCodeFor, EXIT_ROLES_FAILED, migrate } from './migrate-schema.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
 import { rebuildWeights } from './rebuild-weights.js';
-import { realDeps, rotate, scramVerifier } from './rotate-role.js';
+import { realDeps, rotate, rotateApi, scramVerifier } from './rotate-role.js';
 import { resolveBacklog } from './resolve-backlog.js';
 
 const adminUrl = process.env.PG_TEST_URL;
@@ -947,6 +949,53 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       await adminQuery(`REVOKE SELECT ON artist, recording FROM ${API}`, DATABASE);
       await migrateAsOwner();
       await apiCanRead();
+    });
+
+    it('rotates to a 600 file that logs in as api_reader, refuses a second write, and prints no secret', async () => {
+      const out = join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');
+      const printed: string[] = [];
+      const real = realDeps(ownerUrl());
+      const deps = {
+        setRolePassword: real.setRolePassword,
+        checkLogin: async (url: string): Promise<string> => {
+          const u = new URL(url);
+          u.host = new URL(adminUrl!).host;
+          u.search = '';
+          const client = new Client({ connectionString: u.toString() });
+          await client.connect();
+          try {
+            return String((await client.query('SELECT current_user AS u')).rows[0]!.u);
+          } finally {
+            await client.end();
+          }
+        },
+      };
+      try {
+        await rotateApi(
+          { environment: 'dev', ownerUrl: ownerUrl(), out, log: (m) => printed.push(m) },
+          deps,
+        );
+        const url = new URL(readFileSync(out, 'utf8').trim());
+        expect(statSync(out).mode & 0o777).toBe(0o600);
+        expect(url.username).toBe(API);
+        expect(printed.join('\n')).not.toContain(url.password);
+        await expect(new Client({ connectionString: apiUrl() }).connect()).rejects.toThrow(
+          /password authentication failed/,
+        );
+        const local = new URL(adminUrl!);
+        local.username = API;
+        local.password = url.password;
+        local.pathname = `/${DATABASE}`;
+        local.search = '';
+        expect(await refused(local.toString(), 'SELECT 1 FROM recording LIMIT 1')).toBe('ALLOWED');
+
+        await expect(
+          rotateApi({ environment: 'dev', ownerUrl: ownerUrl(), out }, deps),
+        ).rejects.toThrow(/could not create/);
+        expect(await refused(local.toString(), 'SELECT 1')).toBe('ALLOWED');
+      } finally {
+        await adminQuery(`ALTER ROLE ${API} PASSWORD '${PASSWORD}'`);
+      }
     });
   });
 
