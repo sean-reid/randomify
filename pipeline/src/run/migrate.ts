@@ -52,13 +52,16 @@ try {
           warn: (message) => console.error(`warning: ${message}`),
         });
         console.log('schema is up to date');
-        console.log(
-          (await weightsHandedOff(client))
-            ? 'weights handoff: done'
-            : handOffWeights
-              ? 'weights handoff: requested but not done'
-              : 'weights handoff: not started',
+        const handoff = await weightsHandedOff(client).then(
+          (done) => (done ? 'done' : handOffWeights ? 'requested but not done' : 'not started'),
+          (error: unknown) => {
+            console.error(
+              `warning: could not read the weights handoff state: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return undefined;
+          },
         );
+        if (handoff) console.log(`weights handoff: ${handoff}`);
       } finally {
         await Promise.allSettled([client.close(), indexClient.close()]);
       }
