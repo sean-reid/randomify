@@ -90,10 +90,11 @@ function runJob(
   args: string[],
   env: Record<string, string>,
   onStarted?: (kill: (signal: NodeJS.Signals) => void) => void,
+  script = JOB_JS,
 ): Promise<Run> {
   return new Promise((resolve, reject) => {
     const began = Date.now();
-    const child = spawn(process.execPath, [JOB_JS, ...args], {
+    const child = spawn(process.execPath, [script, ...args], {
       env: {
         PATH: process.env.PATH ?? '',
         HEALTHCHECK_URL: `${httpBase}/hc`,
@@ -253,5 +254,33 @@ describe('job entrypoint', () => {
 
     await expect(runJobInProcess('reset', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
     await expect(runJobInProcess('syntax', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
+  });
+
+  it('keeps every secret out of stdout, stderr and the ntfy push', async () => {
+    const secrets = [
+      'postgres://us3r:p%40ssw0rd%21@db-host.internal:5432/app',
+      'p@ssw0rd!',
+      'p%40ssw0rd%21',
+      'us3r',
+      'db-host.internal',
+      `${httpBase}/hc`,
+      TOPIC,
+    ];
+    const run = await runJob(
+      [],
+      { DATABASE_URL: secrets[0]! },
+      undefined,
+      fileURLToPath(new URL('../testing/leaking-job.mjs', import.meta.url)),
+    );
+
+    expect(run.code).toBe(EXIT_CODES.failure);
+    const push = hits.find((h) => h.path === `/${TOPIC}`);
+    expect(push).toBeDefined();
+    for (const secret of secrets) {
+      expect(run.stdout).not.toContain(secret);
+      expect(run.stderr).not.toContain(secret);
+      expect(push?.body).not.toContain(secret);
+    }
+    expect(run.stderr).toContain('[redacted]');
   });
 });

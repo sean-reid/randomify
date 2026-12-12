@@ -1,6 +1,7 @@
 import { EXIT_CODES, type ExitCode } from './exit-codes.js';
 import { intEnv, type Env } from './env.js';
 import type { JobResult, JobRuntime } from './job-types.js';
+import { installRedaction } from './redact.js';
 import { notifyFailure, pingHealthcheck } from './notify.js';
 import { isTransientPgError } from './pg-retry.js';
 import { resolveConfig, runResolve } from './resolve-job.js';
@@ -42,21 +43,8 @@ interface Ending {
   error?: unknown;
 }
 
-function redact(text: string, env: Env): string {
-  let out = text;
-  const secrets = [env.DATABASE_URL, env.HEALTHCHECK_URL, env.NTFY_TOPIC];
-  try {
-    secrets.push(new URL(env.DATABASE_URL ?? '').password);
-  } catch {
-    // Not a URL; the whole-value redaction above is all there is.
-  }
-  for (const secret of secrets) if (secret) out = out.replaceAll(secret, '[redacted]');
-  return out;
-}
-
-function describe(error: unknown, env: Env): string {
-  const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
-  return redact(text, env);
+function describe(error: unknown): string {
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
 function classify(result: JobResult): Ending {
@@ -79,6 +67,19 @@ export async function runJob(
   name: string | undefined,
   env: Env,
   jobs: Readonly<Record<string, JobDefinition>> = JOBS,
+): Promise<ExitCode> {
+  const restoreConsole = installRedaction(env);
+  try {
+    return await runJobRedacted(name, env, jobs);
+  } finally {
+    restoreConsole();
+  }
+}
+
+async function runJobRedacted(
+  name: string | undefined,
+  env: Env,
+  jobs: Readonly<Record<string, JobDefinition>>,
 ): Promise<ExitCode> {
   const startedAt = performance.now();
   const summarize = (ending: Ending): ExitCode => {
@@ -106,7 +107,7 @@ export async function runJob(
     capSeconds = intEnv(env, 'MAX_RUNTIME_SECONDS', definition.capSeconds);
     graceSeconds = intEnv(env, 'STOP_GRACE_SECONDS', DEFAULT_STOP_GRACE_SECONDS);
   } catch (error) {
-    console.error(describe(error, env));
+    console.error(describe(error));
     return summarize({ outcome: 'usage', code: EXIT_CODES.usage });
   }
 
@@ -136,7 +137,7 @@ export async function runJob(
     .run(env, {
       signal: abort.signal,
       onLost: (error) => {
-        console.error(`${name}: lost the job lock (${redact(error.message, env)})`);
+        console.error(`${name}: lost the job lock (${error.message})`);
         forceEnding({ outcome: 'lock_lost', code: EXIT_CODES.transient });
       },
     })
@@ -148,7 +149,7 @@ export async function runJob(
   process.off('SIGTERM', onSigterm);
   process.off('SIGINT', onSigint);
 
-  if (ending.error !== undefined) console.error(`${name} failed: ${describe(ending.error, env)}`);
+  if (ending.error !== undefined) console.error(`${name} failed: ${describe(ending.error)}`);
 
   await started;
   if (ending.outcome === 'done') {
