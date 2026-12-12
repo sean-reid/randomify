@@ -11,6 +11,7 @@ import {
 } from '../testing/fake-pg-server.js';
 import { SCHEMA_VERSION } from '../corpus/schema-version.js';
 import { EXIT_CODES } from './exit-codes.js';
+import { ConfigError } from './env.js';
 import { TransientJobError } from './job-types.js';
 import {
   DEFAULT_PING_DEADLINE_SECONDS,
@@ -252,12 +253,17 @@ describe('job entrypoint', () => {
       reset: throwing(reset),
       held: throwing(new TransientJobError('held')),
       syntax: throwing(new Error('syntax error')),
+      config: throwing(new ConfigError('LIMIT is required')),
     };
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
     await expect(runJobInProcess('reset', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
     await expect(runJobInProcess('held', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
+    const printed = vi.mocked(console.error);
+    printed.mockClear();
+    await expect(runJobInProcess('config', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
+    expect(printed.mock.calls.flat().join('\n')).toBe('config failed: LIMIT is required');
     await expect(runJobInProcess('syntax', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
   });
 

@@ -1,5 +1,5 @@
 import { EXIT_CODES, type ExitCode } from './exit-codes.js';
-import { intEnv, type Env } from './env.js';
+import { ConfigError, intEnv, type Env } from './env.js';
 import { TransientJobError, type JobResult, type JobRuntime } from './job-types.js';
 import { haltDatabase, resetHalt } from './halt.js';
 import { installRedaction } from './redact.js';
@@ -49,6 +49,7 @@ interface Ending {
 }
 
 function describe(error: unknown): string {
+  if (error instanceof ConfigError) return error.message;
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
