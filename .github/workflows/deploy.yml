@@ -7,6 +7,9 @@ on:
   push:
     branches: [dev]
 
+permissions:
+  contents: read
+
 jobs:
   dev:
     if: "${{ !startsWith(github.event.head_commit.message, 'chore: release') }}"
