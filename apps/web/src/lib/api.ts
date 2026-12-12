@@ -10,13 +10,13 @@ import type { RecentArtists } from './recent.js';
 /** The environment's API base, inlined at build time (see vite.config.ts). */
 declare const __RANDOMIFY_API__: string;
 
-/** Dev API for preview deployments (*.workers.dev) and other non-environment hosts. */
+/** Dev API for builds without an environment API, such as local preview builds. */
 const DEV_API = 'https://api.dev.randomify.net';
 
 /**
  * Resolve the API base. Production, staging, and dev builds bake in their own
  * `PUBLIC_RANDOMIFY_API` at build time, so there is no runtime guessing. Local
- * dev hits the local Worker; preview builds fall back to the dev API.
+ * dev hits the local Worker; other builds fall back to the dev API.
  */
 export function resolveApiBase(): string {
   const configured = typeof __RANDOMIFY_API__ === 'string' ? __RANDOMIFY_API__ : '';
