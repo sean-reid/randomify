@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build from the repo root: docker build -f pipeline/Dockerfile .
-FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS build
+FROM --platform=linux/arm64 node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS build
 WORKDIR /repo
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
@@ -12,7 +12,7 @@ COPY pipeline pipeline
 RUN pnpm --filter @randomify/shared --filter @randomify/pipeline build
 RUN pnpm --filter @randomify/pipeline --prod --config.inject-workspace-packages=true deploy /out
 
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
+FROM --platform=linux/arm64 gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
 WORKDIR /app
 COPY --from=build --chown=65532:65532 /out/package.json ./package.json
 COPY --from=build --chown=65532:65532 /out/node_modules ./node_modules
