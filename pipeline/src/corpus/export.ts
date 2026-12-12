@@ -87,7 +87,7 @@ export interface CorpusData extends ServingRows {
  * database is brought up to date in place (CREATE TABLE IF NOT EXISTS never
  * alters an existing table). Keep these idempotent.
  */
-const SCHEMA_MIGRATIONS: { column: string; sql: string }[] = [
+const SCHEMA_MIGRATIONS: ColumnMigration[] = [
   {
     column: 'cover_art_url',
     sql: 'ALTER TABLE recording ADD COLUMN IF NOT EXISTS cover_art_url TEXT',
@@ -102,15 +102,25 @@ const SCHEMA_MIGRATIONS: { column: string; sql: string }[] = [
   },
 ];
 
+export interface ColumnMigration {
+  column: string;
+  sql: string;
+}
+
 /** Run only the migrations whose column is missing, so a current database never
  * takes an AccessExclusive lock; the lock wait is bounded. */
-async function applyMigrations(client: SqlClient): Promise<void> {
+export async function addMissingColumns(
+  client: SqlClient,
+  table: string,
+  migrations: readonly ColumnMigration[],
+): Promise<void> {
   const { rows } = await client.query(
     `SELECT column_name FROM information_schema.columns
-     WHERE table_name = 'recording' AND table_schema = current_schema()`,
+     WHERE table_name = $1 AND table_schema = current_schema()`,
+    [table],
   );
   const present = new Set(rows.map((r) => String(r.column_name)));
-  const missing = SCHEMA_MIGRATIONS.filter((m) => !present.has(m.column));
+  const missing = migrations.filter((m) => !present.has(m.column));
   if (missing.length === 0) return;
   await withTransaction(client, async (tx) => {
     await tx.query("SET LOCAL lock_timeout = '5s'");
@@ -147,7 +157,7 @@ export async function applyWeightSchema(client: SqlClient): Promise<void> {
 /** Create the corpus tables if they do not exist, then apply column migrations. */
 export async function applySchema(client: SqlClient): Promise<void> {
   for (const statement of statementsOf(SCHEMA_SQL)) await client.query(statement);
-  await applyMigrations(client);
+  await addMissingColumns(client, 'recording', SCHEMA_MIGRATIONS);
   for (const stmt of OPTIONAL_INDEXES) {
     try {
       await client.query(stmt);

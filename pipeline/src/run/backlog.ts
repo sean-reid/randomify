@@ -1,7 +1,7 @@
 import type { NormalizedRecording } from '../ingest/ingest.js';
-import { assertMigrated } from '../corpus/assert-migrated.js';
+import { assertMigrated } from '../corpus/schema-version.js';
 import { bulkUpsert, toPgArray } from '../corpus/bulk.js';
-import type { SqlClient } from '../corpus/export.js';
+import { addMissingColumns, type ColumnMigration, type SqlClient } from '../corpus/export.js';
 import { prioritize } from './prioritize.js';
 
 /**
@@ -30,8 +30,14 @@ CREATE TABLE IF NOT EXISTS recording_backlog (
 );
 CREATE INDEX IF NOT EXISTS recording_backlog_unresolved
   ON recording_backlog (priority) WHERE resolved_at IS NULL;
-ALTER TABLE recording_backlog ADD COLUMN IF NOT EXISTS streaming_links TEXT;
 `;
+
+const BACKLOG_MIGRATIONS: ColumnMigration[] = [
+  {
+    column: 'streaming_links',
+    sql: 'ALTER TABLE recording_backlog ADD COLUMN IF NOT EXISTS streaming_links TEXT',
+  },
+];
 
 export async function applyBacklogSchema(client: SqlClient): Promise<void> {
   for (const stmt of BACKLOG_SCHEMA.split(';')
@@ -39,6 +45,7 @@ export async function applyBacklogSchema(client: SqlClient): Promise<void> {
     .filter(Boolean)) {
     await client.query(stmt);
   }
+  await addMissingColumns(client, 'recording_backlog', BACKLOG_MIGRATIONS);
 }
 
 /**
