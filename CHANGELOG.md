@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.8.0](https://github.com/sean-reid/randomify/compare/v0.7.3...v0.8.0) (2026-12-12)
+
+
+### Features
+
+* **infra:** add the OpenTofu foundation for the Fargate jobs ([#162](https://github.com/sean-reid/randomify/issues/162)) ([dbf1397](https://github.com/sean-reid/randomify/commit/dbf139756cf6644b2a43617eb439226211d2b812))
+* **infra:** alert on root sign-ins and IAM changes ([#166](https://github.com/sean-reid/randomify/issues/166)) ([b2f9982](https://github.com/sean-reid/randomify/commit/b2f9982ac83c746d45d1746de59606dbfe8e526c))
+* **infra:** schedule the pipeline jobs on Fargate with alerts ([#164](https://github.com/sean-reid/randomify/issues/164)) ([58a6c1d](https://github.com/sean-reid/randomify/commit/58a6c1d6997f5d7e4bb28f00d5ea39b235878780))
+* **pipeline:** apply schema changes through a migrate command ([#159](https://github.com/sean-reid/randomify/issues/159)) ([e9a4335](https://github.com/sean-reid/randomify/commit/e9a4335e64342913fc3e11d09c5c2ded64c5db58))
+* **pipeline:** give each job its own least-privilege database role ([#165](https://github.com/sean-reid/randomify/issues/165)) ([63f9e6f](https://github.com/sean-reid/randomify/commit/63f9e6f1ddf8d7b5c4f2811f63329a4b1a63210c))
+* **pipeline:** give the API its own read-only database role ([#171](https://github.com/sean-reid/randomify/issues/171)) ([9d32836](https://github.com/sean-reid/randomify/commit/9d32836d912932f73615bcceeac3c05d22df7c1e))
+* **pipeline:** hold a Postgres advisory lock for each scheduled job ([#155](https://github.com/sean-reid/randomify/issues/155)) ([c5eded2](https://github.com/sean-reid/randomify/commit/c5eded28f08aea8a803e93a665a123b27de332f3))
+* **pipeline:** run jobs through a Node entrypoint ([#163](https://github.com/sean-reid/randomify/issues/163)) ([e124655](https://github.com/sean-reid/randomify/commit/e12465507ff47c4d8c2cfd016fb9416dd6ed886d))
+* **pipeline:** verify the MusicBrainz dump's signature and checksums ([#157](https://github.com/sean-reid/randomify/issues/157)) ([980eda1](https://github.com/sean-reid/randomify/commit/980eda1f86f884ab4ecaffc48f1d3c0a9f0d12a0))
+
+
+### Bug Fixes
+
+* **infra:** repair the two resources the first jobs apply rejected ([#169](https://github.com/sean-reid/randomify/issues/169)) ([388b34a](https://github.com/sean-reid/randomify/commit/388b34a7bb4be582fc6749d5198dd54ee08dfb47))
+* **infra:** write the container defaults ECS fills in ([#170](https://github.com/sean-reid/randomify/issues/170)) ([b5f8d9d](https://github.com/sean-reid/randomify/commit/b5f8d9d81ff10c91c1489a3b6459221ab255626a))
+* **pipeline:** fail fast and recover when the corpus connection drops ([#152](https://github.com/sean-reid/randomify/issues/152)) ([c92085f](https://github.com/sean-reid/randomify/commit/c92085f2b2e5fca82b6aac45b90c9cfe59c10034))
+* **pipeline:** stop reading upstream bodies past their size cap ([#156](https://github.com/sean-reid/randomify/issues/156)) ([ee82df3](https://github.com/sean-reid/randomify/commit/ee82df3215a7a5fe4fbfba9e844881211340f3b1))
+* **web:** turn off the workers.dev and preview URLs ([#172](https://github.com/sean-reid/randomify/issues/172)) ([dfa7c63](https://github.com/sean-reid/randomify/commit/dfa7c63860f2ac4c00331d8db6f0682863bf19f8))
+
 ## [0.7.3](https://github.com/sean-reid/randomify/compare/v0.7.2...v0.7.3) (2026-12-09)
 
 
