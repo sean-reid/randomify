@@ -11,6 +11,7 @@ import {
 } from '../testing/fake-pg-server.js';
 import { SCHEMA_VERSION } from '../corpus/schema-version.js';
 import { EXIT_CODES } from './exit-codes.js';
+import { TransientJobError } from './job-types.js';
 import {
   DEFAULT_PING_DEADLINE_SECONDS,
   DEFAULT_STOP_GRACE_SECONDS,
@@ -252,11 +253,16 @@ describe('job entrypoint', () => {
       run: () => Promise.reject(error),
     });
     const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
-    const jobs = { reset: throwing(reset), syntax: throwing(new Error('syntax error')) };
+    const jobs = {
+      reset: throwing(reset),
+      held: throwing(new TransientJobError('held')),
+      syntax: throwing(new Error('syntax error')),
+    };
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
 
     await expect(runJobInProcess('reset', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
+    await expect(runJobInProcess('held', {}, jobs)).resolves.toBe(EXIT_CODES.transient);
     await expect(runJobInProcess('syntax', {}, jobs)).resolves.toBe(EXIT_CODES.failure);
   });
 

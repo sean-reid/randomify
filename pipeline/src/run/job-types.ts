@@ -21,3 +21,11 @@ export function pingUrl(url: string | undefined): () => Promise<void> {
     }
   };
 }
+
+/** A failure a later run is expected to get past, such as a lock held by a stalled session. */
+export class TransientJobError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'TransientJobError';
+  }
+}

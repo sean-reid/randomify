@@ -1,6 +1,6 @@
 import { EXIT_CODES, type ExitCode } from './exit-codes.js';
 import { intEnv, type Env } from './env.js';
-import type { JobResult, JobRuntime } from './job-types.js';
+import { TransientJobError, type JobResult, type JobRuntime } from './job-types.js';
 import { haltDatabase, resetHalt } from './halt.js';
 import { installRedaction } from './redact.js';
 import { notifyFailure, pingHealthcheck } from './notify.js';
@@ -58,7 +58,7 @@ function classify(result: JobResult): Ending {
 }
 
 function classifyError(error: unknown): Ending {
-  return isTransientPgError(error)
+  return isTransientPgError(error) || error instanceof TransientJobError
     ? { outcome: 'transient', code: EXIT_CODES.transient, error }
     : { outcome: 'failed', code: EXIT_CODES.failure, error };
 }
