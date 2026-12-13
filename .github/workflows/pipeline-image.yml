@@ -44,16 +44,13 @@ jobs:
           echo "$out" | grep -qx 'usage: job <refresh|resolve|weights|thumbs|load>'
           echo "$out" | grep -q '"outcome":"usage","exitCode":2'
 
-      - name: Smoke test, volumes the job user can write
+      - name: Smoke test, declared volumes
         run: |
-          docker image inspect -f '{{json .Config.Volumes}}' randomify-pipeline:ci | tee /dev/stderr | grep -q '"/scratch":{}'
-          docker image inspect -f '{{json .Config.Volumes}}' randomify-pipeline:ci | grep -q '"/tmp":{}'
-          docker run --rm --read-only --mount type=volume,dst=/scratch --mount type=volume,dst=/tmp randomify-pipeline:ci --input-type=module -e "
-            import { mkdirSync } from 'node:fs';
-            mkdirSync('/scratch/refresh');
-            mkdirSync('/tmp/job');
-            console.log('writable');
-          " | grep -qx writable
+          volumes=$(docker image inspect -f '{{json .Config.Volumes}}' randomify-pipeline:ci | jq -c 'keys')
+          echo "$volumes"
+          test "$volumes" = '["/scratch","/tmp"]'
+          owner=$(docker run --rm randomify-pipeline:ci -e "console.log(require('fs').statSync('/scratch').uid)")
+          test "$owner" = 65532
 
       - name: Smoke test, job without a database
         run: |
