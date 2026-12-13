@@ -187,11 +187,17 @@ function parseLinks(value: unknown): Record<string, string> {
   return out;
 }
 
+/** An in-memory DuckDB that spills to tempDirectory, since its default `.tmp` sits in the working directory. */
+export function openDuckDb(tempDirectory?: string): Promise<DuckDBInstance> {
+  return DuckDBInstance.create(':memory:', tempDirectory ? { temp_directory: tempDirectory } : {});
+}
+
 export async function extractMusicBrainz(
   dumpDir: string,
   limit?: number,
+  opts: { tempDirectory?: string } = {},
 ): Promise<NormalizedRecording[]> {
-  const instance = await DuckDBInstance.create(':memory:');
+  const instance = await openDuckDb(opts.tempDirectory);
   const connection = await instance.connect();
 
   for (const [alias, columns] of Object.entries(TABLES)) {

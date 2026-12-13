@@ -1,8 +1,29 @@
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { extractMusicBrainz } from './musicbrainz.js';
+import { extractMusicBrainz, openDuckDb } from './musicbrainz.js';
 
 const DUMP_DIR = fileURLToPath(new URL('../../fixtures/mbdump', import.meta.url));
+
+describe('openDuckDb', () => {
+  it('spills to the directory it is given', async () => {
+    const spill = join(mkdtempSync(join(tmpdir(), 'duckdb-spill-')), 'tmp');
+    const instance = await openDuckDb(spill);
+    const connection = await instance.connect();
+    const setting = await connection.runAndReadAll("SELECT current_setting('temp_directory') AS d");
+    expect(setting.getRowObjects()[0]!.d).toBe(spill);
+    await connection.run("SET memory_limit = '32MB'");
+    await connection.run('SET threads = 1');
+    await connection.run(
+      'CREATE TABLE big AS SELECT i, md5(i::VARCHAR) AS h FROM range(2000000) t(i) ORDER BY h',
+    );
+    expect(existsSync(spill)).toBe(true);
+    connection.closeSync();
+    instance.closeSync();
+  });
+});
 
 describe('extractMusicBrainz', () => {
   it('extracts ISRC-bearing recordings, joined to artist, release group, year, country, language, genres', async () => {
