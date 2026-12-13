@@ -31,7 +31,14 @@ output "task_definition_arns" {
 }
 
 output "schedule_states" {
-  value = { for key, schedule in aws_scheduler_schedule.job : key => schedule.state }
+  value = merge(
+    { for key, schedule in aws_scheduler_schedule.job : key => schedule.state },
+    { "production-refresh" = aws_scheduler_schedule.pipeline.state },
+  )
+}
+
+output "pipeline_arn" {
+  value = aws_sfn_state_machine.pipeline.arn
 }
 
 output "github_push_role_arn" {
