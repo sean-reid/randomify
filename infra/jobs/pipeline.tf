@@ -2,6 +2,26 @@ locals {
   pipeline_jobs     = ["production-refresh", "production-resolve", "production-weights", "production-thumbs"]
   pipeline_name     = "randomify-production-pipeline"
   pipeline_headroom = 15 * 60
+  pipeline_reruns   = 2
+
+  pipeline_retry = {
+    interval_seconds = 30
+    max_attempts     = 3
+    backoff_rate     = 2
+  }
+
+  pipeline_backoff_seconds = sum([
+    for attempt in range(local.pipeline_retry.max_attempts) :
+    local.pipeline_retry.interval_seconds * pow(local.pipeline_retry.backoff_rate, attempt)
+  ])
+
+  # Worst case per state: every start attempt, then every Spot rerun.
+  pipeline_total_timeout_seconds = sum([
+    for key in local.pipeline_jobs :
+    (local.jobs[key].spot ? 1 + local.pipeline_reruns : 1) * (
+      local.pipeline_steps[key].timeout_seconds * (1 + local.pipeline_retry.max_attempts) + local.pipeline_backoff_seconds
+    )
+  ])
 
   pipeline_steps = {
     for key in local.pipeline_jobs : key => {
@@ -12,11 +32,15 @@ locals {
   }
 
   pipeline_definition = templatefile("${path.module}/state-machines/production-pipeline.asl.json", {
-    cluster_arn           = aws_ecs_cluster.jobs.arn
-    security_group_id     = aws_security_group.jobs.id
-    subnet_ids            = aws_subnet.public[*].id
-    steps                 = local.pipeline_steps
-    total_timeout_seconds = sum([for step in values(local.pipeline_steps) : step.timeout_seconds])
+    cluster_arn            = aws_ecs_cluster.jobs.arn
+    security_group_id      = aws_security_group.jobs.id
+    subnet_ids             = aws_subnet.public[*].id
+    steps                  = local.pipeline_steps
+    total_timeout_seconds  = local.pipeline_total_timeout_seconds
+    retry_interval_seconds = local.pipeline_retry.interval_seconds
+    retry_max_attempts     = local.pipeline_retry.max_attempts
+    retry_backoff_rate     = local.pipeline_retry.backoff_rate
+    max_reruns             = local.pipeline_reruns
   })
 }
 

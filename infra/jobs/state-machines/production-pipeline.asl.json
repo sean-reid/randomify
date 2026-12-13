@@ -1,8 +1,18 @@
 {
   "Comment": "Runs the production jobs in order, each only after the last exited 0",
-  "StartAt": "RunRefresh",
+  "StartAt": "Init",
   "TimeoutSeconds": ${total_timeout_seconds},
   "States": {
+    "Init": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Assign": {
+        "resolveReruns": 0,
+        "weightsReruns": 0,
+        "thumbsReruns": 0
+      },
+      "Next": "RunRefresh"
+    },
     "RunRefresh": {
       "Type": "Task",
       "QueryLanguage": "JSONata",
@@ -12,7 +22,6 @@
         "Cluster": "${cluster_arn}",
         "TaskDefinition": "${steps["production-refresh"].task_definition_arn}",
         "PlatformVersion": "LATEST",
-        "Count": 1,
         "CapacityProviderStrategy": [
           {
             "CapacityProvider": "${steps["production-refresh"].capacity_provider}",
@@ -33,12 +42,11 @@
         {
           "ErrorEquals": [
             "ECS.AmazonECSException",
-            "ECS.ServerException",
-            "AmazonECS.Unknown"
+            "ECS.ServerException"
           ],
-          "IntervalSeconds": 30,
-          "MaxAttempts": 3,
-          "BackoffRate": 2
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
         }
       ],
       "Next": "CheckRefresh"
@@ -57,7 +65,7 @@
     "RefreshFailed": {
       "Type": "Fail",
       "Error": "RefreshFailed",
-      "Cause": "The refresh task did not exit 0"
+      "Cause": "The refresh task did not finish cleanly"
     },
     "RunResolve": {
       "Type": "Task",
@@ -68,7 +76,6 @@
         "Cluster": "${cluster_arn}",
         "TaskDefinition": "${steps["production-resolve"].task_definition_arn}",
         "PlatformVersion": "LATEST",
-        "Count": 1,
         "CapacityProviderStrategy": [
           {
             "CapacityProvider": "${steps["production-resolve"].capacity_provider}",
@@ -89,12 +96,20 @@
         {
           "ErrorEquals": [
             "ECS.AmazonECSException",
-            "ECS.ServerException",
-            "AmazonECS.Unknown"
+            "ECS.ServerException"
           ],
-          "IntervalSeconds": 30,
-          "MaxAttempts": 3,
-          "BackoffRate": 2
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Next": "CheckResolve"
         }
       ],
       "Next": "CheckResolve"
@@ -106,6 +121,13 @@
         {
           "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
           "Next": "RunWeights"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $resolveReruns < ${max_reruns} %}",
+          "Assign": {
+            "resolveReruns": "{% $resolveReruns + 1 %}"
+          },
+          "Next": "RunResolve"
         }
       ],
       "Default": "ResolveFailed"
@@ -113,7 +135,7 @@
     "ResolveFailed": {
       "Type": "Fail",
       "Error": "ResolveFailed",
-      "Cause": "The resolve task did not exit 0"
+      "Cause": "The resolve task did not finish cleanly"
     },
     "RunWeights": {
       "Type": "Task",
@@ -124,7 +146,6 @@
         "Cluster": "${cluster_arn}",
         "TaskDefinition": "${steps["production-weights"].task_definition_arn}",
         "PlatformVersion": "LATEST",
-        "Count": 1,
         "CapacityProviderStrategy": [
           {
             "CapacityProvider": "${steps["production-weights"].capacity_provider}",
@@ -145,12 +166,20 @@
         {
           "ErrorEquals": [
             "ECS.AmazonECSException",
-            "ECS.ServerException",
-            "AmazonECS.Unknown"
+            "ECS.ServerException"
           ],
-          "IntervalSeconds": 30,
-          "MaxAttempts": 3,
-          "BackoffRate": 2
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Next": "CheckWeights"
         }
       ],
       "Next": "CheckWeights"
@@ -162,6 +191,13 @@
         {
           "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
           "Next": "RunThumbs"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $weightsReruns < ${max_reruns} %}",
+          "Assign": {
+            "weightsReruns": "{% $weightsReruns + 1 %}"
+          },
+          "Next": "RunWeights"
         }
       ],
       "Default": "WeightsFailed"
@@ -169,7 +205,7 @@
     "WeightsFailed": {
       "Type": "Fail",
       "Error": "WeightsFailed",
-      "Cause": "The weights task did not exit 0"
+      "Cause": "The weights task did not finish cleanly"
     },
     "RunThumbs": {
       "Type": "Task",
@@ -180,7 +216,6 @@
         "Cluster": "${cluster_arn}",
         "TaskDefinition": "${steps["production-thumbs"].task_definition_arn}",
         "PlatformVersion": "LATEST",
-        "Count": 1,
         "CapacityProviderStrategy": [
           {
             "CapacityProvider": "${steps["production-thumbs"].capacity_provider}",
@@ -201,12 +236,20 @@
         {
           "ErrorEquals": [
             "ECS.AmazonECSException",
-            "ECS.ServerException",
-            "AmazonECS.Unknown"
+            "ECS.ServerException"
           ],
-          "IntervalSeconds": 30,
-          "MaxAttempts": 3,
-          "BackoffRate": 2
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Next": "CheckThumbs"
         }
       ],
       "Next": "CheckThumbs"
@@ -218,6 +261,13 @@
         {
           "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
           "Next": "Done"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $thumbsReruns < ${max_reruns} %}",
+          "Assign": {
+            "thumbsReruns": "{% $thumbsReruns + 1 %}"
+          },
+          "Next": "RunThumbs"
         }
       ],
       "Default": "ThumbsFailed"
@@ -225,7 +275,7 @@
     "ThumbsFailed": {
       "Type": "Fail",
       "Error": "ThumbsFailed",
-      "Cause": "The thumbs task did not exit 0"
+      "Cause": "The thumbs task did not finish cleanly"
     },
     "Done": {
       "Type": "Succeed"
