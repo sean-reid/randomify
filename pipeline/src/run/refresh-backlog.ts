@@ -24,12 +24,18 @@ export function spillDirectory(dumpDir: string): string {
   return join(dirname(dumpDir), 'duckdb-tmp');
 }
 
+/** DuckDB's database file, beside the extracted tables for the same reason. */
+export function databaseFile(dumpDir: string): string {
+  return join(dirname(dumpDir), 'musicbrainz.duckdb');
+}
+
 /** Rebuild the candidate backlog from an extracted dump. The caller holds the refresh lock. */
 export async function rebuildBacklog(opts: RefreshBacklogOptions): Promise<RefreshBacklogResult> {
   const client = createLoadClient(opts.databaseUrl);
   try {
     const recordings = await extractMusicBrainz(opts.dumpDir, opts.candidateLimit, {
       tempDirectory: spillDirectory(opts.dumpDir),
+      databasePath: databaseFile(opts.dumpDir),
       memoryLimit: opts.memoryLimit,
     });
     await populateBacklog(client, recordings);

@@ -195,13 +195,19 @@ export interface DuckDbOptions {
    * memory rather than the task's, so the default of 80% overshoots the task.
    */
   memoryLimit?: string | undefined;
+  /**
+   * A database file for the loaded tables. In memory, the whole dump counts
+   * against memory_limit and crowds out the query's sorts and windows.
+   */
+  databasePath?: string | undefined;
 }
 
 export function openDuckDb(opts: DuckDbOptions = {}): Promise<DuckDBInstance> {
-  const config: Record<string, string> = {};
+  // The query sorts its own output, so load order never matters.
+  const config: Record<string, string> = { preserve_insertion_order: 'false' };
   if (opts.tempDirectory) config.temp_directory = opts.tempDirectory;
   if (opts.memoryLimit) config.memory_limit = opts.memoryLimit;
-  return DuckDBInstance.create(':memory:', config);
+  return DuckDBInstance.create(opts.databasePath ?? ':memory:', config);
 }
 
 export async function extractMusicBrainz(
