@@ -137,10 +137,12 @@ describe('runRefresh', () => {
   it('caches nothing when an archive fails its checksum', async () => {
     const opts = await start(CORE_TABLES);
     const bucket = dirStore(join(scratch, '..', 'bucket'));
-    const served = dump!.archives['mbdump-derived.tar.bz2']!;
-    served[served.length >> 1] = (served[served.length >> 1] ?? 0) ^ 0xff;
+    dump!.replace(
+      'mbdump-derived.tar.bz2',
+      bzip2(await tarBytes([...members(DERIVED_TABLES), { name: 'mbdump/extra', data: 'x\n' }])),
+    );
     await expect(runRefresh({ ...opts, cache: dumpCache(bucket.store) })).rejects.toThrow(
-      /sha256 mismatch|exited with|bzip|crc/i,
+      /sha256 mismatch/,
     );
     expect(bucket.puts).toEqual([]);
     await expect(stat(scratch)).rejects.toThrow();

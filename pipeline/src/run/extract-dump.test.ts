@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -276,5 +277,24 @@ describe('nativeBunzip', () => {
         signal: stop.signal,
       }),
     ).rejects.toThrow(/abort/i);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(childDecoders()).toEqual([]);
+  });
+
+  it('reports a failed decode even when its output is read late', async () => {
+    const decoder = nativeBunzip('bzip2');
+    decoder.on('error', () => {});
+    decoder.end(randomBytes(4096));
+    await new Promise((r) => setTimeout(r, 300));
+    await expect(
+      (async () => {
+        for await (const chunk of decoder) void chunk;
+      })(),
+    ).rejects.toThrow(/bzip2 exited with/);
   });
 });
+
+function childDecoders(): string[] {
+  const out = spawnSync('pgrep', ['-P', String(process.pid), '-x', 'bzip2'], { encoding: 'utf8' });
+  return out.stdout.split('\n').filter(Boolean);
+}
