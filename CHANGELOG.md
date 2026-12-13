@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.0](https://github.com/sean-reid/randomify/compare/v0.8.0...v0.9.0) (2026-12-13)
+
+
+### Features
+
+* **pipeline:** cache extracted dump tables in S3 and extract while downloading ([#182](https://github.com/sean-reid/randomify/issues/182)) ([565cddd](https://github.com/sean-reid/randomify/commit/565cddde8a208214a2f05ff19792408e08fc2b9c))
+* **pipeline:** extract the MusicBrainz dump in Node and run refresh as a job ([#174](https://github.com/sean-reid/randomify/issues/174)) ([f17c148](https://github.com/sean-reid/randomify/commit/f17c1485b35d5970aa23bf5ef2ae9fb2323ec39a))
+* **pipeline:** log refresh progress and turn on Container Insights ([#181](https://github.com/sean-reid/randomify/issues/181)) ([801f5d9](https://github.com/sean-reid/randomify/commit/801f5d91b53cff63bf0310e40d223b354d59b7df))
+* **pipeline:** run the dev and staging load as one job, each step as its own role ([#175](https://github.com/sean-reid/randomify/issues/175)) ([4db2794](https://github.com/sean-reid/randomify/commit/4db2794e7aca78fedfc19046f3adfe060b059643))
+
+
+### Bug Fixes
+
+* **infra:** give the refresh and load tasks 120 GB of scratch ([#185](https://github.com/sean-reid/randomify/issues/185)) ([b203e93](https://github.com/sean-reid/randomify/commit/b203e93b7bdb1a985cce0b6d70b5abc9aba0a4cd))
+* **infra:** leave GuardDuty's routes and rotated parameters alone ([#179](https://github.com/sean-reid/randomify/issues/179)) ([798e2cd](https://github.com/sean-reid/randomify/commit/798e2cd976ddf1e8bac06aa0c6ad5092e754968b))
+* **infra:** size the load and refresh tasks from measured runs ([#186](https://github.com/sean-reid/randomify/issues/186)) ([d15a3da](https://github.com/sean-reid/randomify/commit/d15a3da2d28f6c6a74cf045f6b805f670fc85b62))
+* **pipeline:** declare the scratch and tmp volumes so Fargate keeps their owners ([#178](https://github.com/sean-reid/randomify/issues/178)) ([8aeb51e](https://github.com/sean-reid/randomify/commit/8aeb51ed5e9beea74c822b79e4b248d38351ed0c))
+* **pipeline:** give DuckDB an explicit memory limit from the task size ([#183](https://github.com/sean-reid/randomify/issues/183)) ([d41ef4a](https://github.com/sean-reid/randomify/commit/d41ef4a502ddfd8eb859352f231dc9137dd27a97))
+* **pipeline:** keep the rebuild's DuckDB tables in a scratch file ([#187](https://github.com/sean-reid/randomify/issues/187)) ([d44e4a9](https://github.com/sean-reid/randomify/commit/d44e4a90c0be817d042939800a457242decd055a))
+* **pipeline:** rank releases and links only for ISRC recordings ([#188](https://github.com/sean-reid/randomify/issues/188)) ([f240741](https://github.com/sean-reid/randomify/commit/f240741d8b423fcb1d6066732926c99af48bd3d4))
+* **pipeline:** set role passwords through the Neon API ([#177](https://github.com/sean-reid/randomify/issues/177)) ([72485d4](https://github.com/sean-reid/randomify/commit/72485d4aad80f680b77eccfa69501035ea1dd93a))
+* **pipeline:** spill DuckDB to the refresh scratch directory ([#180](https://github.com/sean-reid/randomify/issues/180)) ([189197d](https://github.com/sean-reid/randomify/commit/189197dcd4bdc93c866c136a56db938f41e88db4))
+
 ## [0.8.0](https://github.com/sean-reid/randomify/compare/v0.7.3...v0.8.0) (2026-12-12)
 
 
