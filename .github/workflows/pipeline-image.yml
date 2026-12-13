@@ -44,6 +44,14 @@ jobs:
           echo "$out" | grep -qx 'usage: job <refresh|resolve|weights|thumbs|load>'
           echo "$out" | grep -q '"outcome":"usage","exitCode":2'
 
+      - name: Smoke test, declared volumes
+        run: |
+          volumes=$(docker image inspect -f '{{json .Config.Volumes}}' randomify-pipeline:ci | jq -c 'keys')
+          echo "$volumes"
+          test "$volumes" = '["/scratch","/tmp"]'
+          owner=$(docker run --rm randomify-pipeline:ci -e "console.log(require('fs').statSync('/scratch').uid)")
+          test "$owner" = 65532
+
       - name: Smoke test, job without a database
         run: |
           code=0
