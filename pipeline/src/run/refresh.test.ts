@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
 import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
+import type { Readable } from 'node:stream';
 import { dirStore } from '../testing/dir-store.js';
 import { makeKeys, serveSignedDump, type Keys, type SignedDump } from '../testing/signed-dump.js';
 import { dumpCache } from './table-cache.js';
@@ -131,6 +132,66 @@ describe('runRefresh', () => {
     expect(seen[0]).toEqual([...CORE_TABLES, ...DERIVED_TABLES].sort());
     await expect(stat(scratch)).rejects.toThrow();
     await rm(join(scratch, '..', 'bucket'), { recursive: true, force: true });
+  });
+
+  it('caches nothing when an archive fails its checksum', async () => {
+    const opts = await start(CORE_TABLES);
+    const bucket = dirStore(join(scratch, '..', 'bucket'));
+    const served = dump!.archives['mbdump-derived.tar.bz2']!;
+    served[served.length >> 1] = (served[served.length >> 1] ?? 0) ^ 0xff;
+    await expect(runRefresh({ ...opts, cache: dumpCache(bucket.store) })).rejects.toThrow(
+      /sha256 mismatch|exited with|bzip|crc/i,
+    );
+    expect(bucket.puts).toEqual([]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('finishes the run when saving to the cache fails', async () => {
+    const opts = await start(CORE_TABLES);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await runRefresh({
+        ...opts,
+        cache: dumpCache(
+          { get: async () => null, put: async () => Promise.reject(new Error('denied')) },
+          () => {},
+        ),
+        rebuild: async () => ({ candidates: 2, cap: null }),
+      });
+      expect(result).toEqual({ dump: DUMP, candidates: 2, cap: null });
+      expect(warn.mock.calls.flat().join()).toMatch(/could not cache .*denied/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('stops saving and removes the scratch when the rebuild fails', async () => {
+    const opts = await start(CORE_TABLES);
+    let aborted = false;
+    const put = (_key: string, body: Readable, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        body.resume();
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          resolve();
+        });
+      });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        runRefresh({
+          ...opts,
+          cache: dumpCache({ get: async () => null, put }, () => {}),
+          rebuild: async () => {
+            throw new Error('rebuild broke');
+          },
+        }),
+      ).rejects.toThrow(/rebuild broke/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(aborted).toBe(true);
+    await expect(stat(scratch)).rejects.toThrow();
   });
 
   it('does nothing when another run holds the lock', async () => {

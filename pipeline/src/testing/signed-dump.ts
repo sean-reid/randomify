@@ -38,6 +38,8 @@ export interface SignedDump {
   server: Server;
   base: string;
   requests: string[];
+  /** The served archive buffers; changing one after the fact serves bytes the signature does not cover. */
+  archives: Record<string, Buffer>;
 }
 
 /** Serves LATEST, a signed SHA256SUMS and the given archives over loopback HTTP. */
@@ -63,5 +65,10 @@ export async function serveSignedDump(
     } else res.end(route);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+  return {
+    server,
+    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    requests,
+    archives,
+  };
 }

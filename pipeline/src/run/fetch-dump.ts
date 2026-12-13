@@ -207,12 +207,21 @@ async function streamVerified(
   const meter = meterFor(res, name, onDownload);
   const body = new PassThrough({ highWaterMark: 1 << 20 });
   let first: { error: unknown } | undefined;
-  const consuming = consume(name, body).catch((error: unknown) => {
-    first ??= { error };
-    res.destroy();
-    body.destroy();
-    throw error;
-  });
+  const consuming = consume(name, body).then(
+    () => {
+      if (body.readableEnded) return;
+      const error = new Error(`the consumer of ${name} stopped before the download ended`);
+      first ??= { error };
+      res.destroy(error);
+      body.destroy(error);
+    },
+    (error: unknown) => {
+      first ??= { error };
+      res.destroy();
+      body.destroy();
+      throw error;
+    },
+  );
   const downloading = pipeline(res, hashing(hash, meter), body, signal ? { signal } : {}).catch(
     (error: unknown) => {
       first ??= { error };

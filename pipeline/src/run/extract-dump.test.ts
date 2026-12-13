@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
-import { extractDump } from './extract-dump.js';
+import { extractDump, nativeBunzip } from './extract-dump.js';
 
 let work: string;
 let archive: string;
@@ -230,12 +230,10 @@ describe('extractDump decoders', () => {
   });
 
   it('fails and leaves nothing when the native decoder rejects the bytes', async () => {
-    const bytes = Buffer.from(bzip2(await tarBytes(members)));
-    bytes[bytes.length >> 1] = (bytes[bytes.length >> 1] ?? 0) ^ 0xff;
-    await writeFile(archive, bytes);
+    await writeFile(archive, randomBytes(4096));
     await expect(
       extractDump({ archive, outDir, required: ['recording'], decoder: 'bzip2' }),
-    ).rejects.toThrow(/bzip2 exited with|is a|missing|escapes|Unexpected|invalid|header/i);
+    ).rejects.toThrow(/bzip2 exited with/);
     expect(await leftovers()).toEqual([]);
   });
 
@@ -250,5 +248,33 @@ describe('extractDump decoders', () => {
       }),
     ).rejects.toThrow(/ENOENT/);
     expect(await leftovers()).toEqual([]);
+  });
+});
+
+describe('nativeBunzip', () => {
+  it('stops reading from the decoder while its output is not consumed', async () => {
+    const decoder = nativeBunzip('bzip2');
+    decoder.end(bzip2(Buffer.alloc(64 * 1024 * 1024)));
+    await new Promise((r) => setTimeout(r, 500));
+    expect(decoder.readableLength).toBeLessThan(2 * 1024 * 1024);
+    let total = 0;
+    for await (const chunk of decoder) total += (chunk as Buffer).length;
+    expect(total).toBe(64 * 1024 * 1024);
+  });
+
+  it('stops the decoder when extraction is aborted mid-stream', async () => {
+    const stop = new AbortController();
+    const endless = new Readable({ read() {} });
+    endless.push(bzip2(Buffer.alloc(1024)).subarray(0, 20));
+    setTimeout(() => stop.abort(), 100);
+    await expect(
+      extractDump({
+        archive: endless,
+        outDir,
+        required: ['recording'],
+        decoder: 'bzip2',
+        signal: stop.signal,
+      }),
+    ).rejects.toThrow(/abort/i);
   });
 });

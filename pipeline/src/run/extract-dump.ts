@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Transform, type Readable } from 'node:stream';
+import { once } from 'node:events';
+import { Duplex, Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import tar from 'tar-stream';
 import unbzip2 from 'unbzip2-stream';
@@ -71,8 +72,11 @@ function jsBunzip(): Transform {
   });
 }
 
-/** A native decoder on every core; output ends only after the process exits cleanly. */
-function nativeBunzip(command: string): Transform {
+/**
+ * A native decoder on every core. Its output pauses while the reader is
+ * behind, and ends only after the process exits cleanly.
+ */
+export function nativeBunzip(command: string): Duplex {
   const child = spawn(command, ['-dc'], { stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (c: string) => (stderr = (stderr + c).slice(-2000)));
@@ -84,30 +88,35 @@ function nativeBunzip(command: string): Transform {
         : reject(new Error(`${command} exited with ${code ?? sig}: ${stderr.trim()}`)),
     );
   });
-  exited.catch(() => {});
   child.stdin.on('error', () => {});
-  return new Transform({
-    construct(callback) {
-      child.stdout.on('data', (chunk: Buffer) => this.push(chunk));
-      exited.catch((err: unknown) => this.destroy(err as Error));
-      callback();
-    },
-    transform(chunk: Buffer, _enc, callback) {
+  const duplex = new Duplex({
+    write(chunk: Buffer, _enc, callback) {
       if (child.stdin.write(chunk)) callback();
       else child.stdin.once('drain', () => callback());
     },
-    flush(callback) {
+    final(callback) {
       child.stdin.end();
-      exited.then(() => callback(), callback);
+      callback();
+    },
+    read() {
+      child.stdout.resume();
     },
     destroy(err, callback) {
-      if (child.exitCode === null) child.kill();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
       callback(err);
     },
   });
+  child.stdout.on('data', (chunk: Buffer) => {
+    if (!duplex.push(chunk)) child.stdout.pause();
+  });
+  Promise.all([exited, once(child.stdout, 'end')]).then(
+    () => duplex.push(null),
+    (err: unknown) => duplex.destroy(err as Error),
+  );
+  return duplex;
 }
 
-function bunzip(decoder: string | null | undefined): Transform {
+function bunzip(decoder: string | null | undefined): Duplex {
   const command = decoder === undefined ? (existsSync(LBZIP2) ? LBZIP2 : null) : decoder;
   return command ? nativeBunzip(command) : jsBunzip();
 }

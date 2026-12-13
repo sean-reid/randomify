@@ -99,9 +99,13 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
         else await fetchAndExtract(opts, scratch, dump);
 
         signal?.throwIfAborted();
+        const stopSaving = new AbortController();
+        const saveSignal = signal
+          ? AbortSignal.any([signal, stopSaving.signal])
+          : stopSaving.signal;
         const saving =
           opts.cache && !cached
-            ? opts.cache.save(dump, tables, dumpDir).then(
+            ? opts.cache.save(dump, tables, dumpDir, saveSignal).then(
                 () => console.log(`tables for ${dump} saved to the cache`),
                 (error: unknown) =>
                   console.warn(
@@ -116,6 +120,9 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
             databaseUrl: opts.databaseUrl,
             candidateLimit: opts.candidateLimit,
           });
+        } catch (error) {
+          stopSaving.abort(error);
+          throw error;
         } finally {
           await saving;
         }

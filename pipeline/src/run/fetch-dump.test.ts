@@ -226,6 +226,13 @@ describe('fetchDump', () => {
     expect(archiveRequests()).toEqual([`/${DUMP}/${CORE}`]);
   });
 
+  it('fails when the consumer stops reading before the archive ends', async () => {
+    const { run } = await setup();
+    await expect(run({ consume: async () => {} })).rejects.toThrow(
+      /stopped before the download ended/,
+    );
+  });
+
   it('fails and leaves no files when an archive byte is flipped', async () => {
     const bad = Buffer.from(ARCHIVES[DERIVED]!);
     bad[1234] = (bad[1234] ?? 0) ^ 0xff;
