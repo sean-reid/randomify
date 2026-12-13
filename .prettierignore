@@ -12,3 +12,6 @@ data
 
 # release-please owns CHANGELOG formatting; keep prettier off it.
 CHANGELOG.md
+
+# ASL template; templatefile fills the placeholders.
+infra/jobs/state-machines/*.asl.json
