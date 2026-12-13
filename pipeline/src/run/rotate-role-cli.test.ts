@@ -70,6 +70,16 @@ describe.skipIf(!existsSync(CLI))('rotate-neon-role api', () => {
     );
   });
 
+  it('dry run needs no Neon key or project', () => {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, 'dev', 'thumbs', '--dry-run', '--env-file', envFile],
+      { encoding: 'utf8', env: { ...process.env, NEON_API_KEY: '', NEON_PROJECT_ID: '' } },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('job_thumbs');
+  });
+
   it('dry run creates nothing and prints no secret', () => {
     const out = join(dir, 'dry.url');
     const { status, output } = run(

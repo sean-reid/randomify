@@ -237,6 +237,37 @@ describe('rotateApi', () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  it('removes the file and scrubs the API key when the password cannot be set', async () => {
+    const out = scratch();
+    const deps = apiDeps({
+      resetPassword: () => Promise.reject(new Error('Neon API refused key neon-key-secret')),
+    });
+    const error = (await rotateApi(
+      { environment: 'dev', ownerUrl: OWNER, out, secrets: ['neon-key-secret'] },
+      deps,
+    ).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain('[redacted]');
+    expect(error.message).not.toContain('neon-key-secret');
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('says the password is lost and removes the file when the URL cannot be written', async () => {
+    const out = scratch();
+    const deps = apiDeps({
+      resetPassword: () => {
+        chmodSync(out, 0o400);
+        return Promise.resolve(NEW_PASSWORD);
+      },
+    });
+    const error = (await rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps).catch(
+      (e: unknown) => e,
+    )) as Error;
+    expect(error).toBeInstanceOf(RotateError);
+    expect(error.message).toMatch(/password was reset but .* could not be written/);
+    expect(error.message).not.toContain(NEW_PASSWORD);
+    expect(existsSync(out)).toBe(false);
+  });
+
   it('keeps the file and scrubs secrets when the login check fails', async () => {
     const out = scratch();
     const deps = apiDeps({

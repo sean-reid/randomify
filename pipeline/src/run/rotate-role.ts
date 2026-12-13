@@ -186,7 +186,19 @@ export async function rotateApi(
   }
   const url = jobDatabaseUrl(options.ownerUrl, API_ROLE, password);
   secrets.push(password, url);
-  writeFileSync(out, `${url}\n`, { mode: 0o600 });
+  try {
+    writeFileSync(out, `${url}\n`, { mode: 0o600 });
+  } catch (error) {
+    try {
+      unlinkSync(out);
+    } catch {
+      // Already gone or not removable; the message says to delete it.
+    }
+    return fail(
+      `${API_ROLE} on ${environment}: the password was reset but ${out} could not be written, so the new password is lost and the old one no longer works. Delete ${out} if it is still there and run the command again.`,
+      error,
+    );
+  }
   log(`${API_ROLE}: password set in the database`);
 
   try {
@@ -253,8 +265,8 @@ export function describeApiDryRun(options: RotateApiOptions): string[] {
     `1. create ${options.out} with mode 600, failing if it exists`,
     `2. ${resetStep(API_ROLE, options.ownerUrl)}, then write the connection URL to ${options.out}`,
     ...throwawayNote(API_ROLE),
-    `4. connect as ${API_ROLE} with sslmode=verify-full and channel_binding=require to confirm the login`,
-    '5. print the wrangler command that points Hyperdrive at the role',
+    `3. connect as ${API_ROLE} with sslmode=verify-full and channel_binding=require to confirm the login`,
+    '4. print the wrangler command that points Hyperdrive at the role',
   ];
 }
 
@@ -267,8 +279,8 @@ export function describeDryRun(options: RotateOptions): string[] {
     `database: ${target.host}${target.pathname}`,
     `1. ${resetStep(role, options.ownerUrl)}`,
     ...throwawayNote(role),
-    `3. put SSM parameter ${parameterName(options.environment, options.job)} (SecureString, key ${KMS_ALIAS}, value on stdin)`,
-    `4. connect as ${role} with sslmode=verify-full and channel_binding=require to confirm the login`,
+    `2. put SSM parameter ${parameterName(options.environment, options.job)} (SecureString, key ${KMS_ALIAS}, value on stdin)`,
+    `3. connect as ${role} with sslmode=verify-full and channel_binding=require to confirm the login`,
   ];
 }
 
