@@ -67,6 +67,12 @@ data "aws_iam_policy_document" "scheduler_jobs" {
   }
 
   statement {
+    sid       = "StartPipeline"
+    actions   = ["states:StartExecution"]
+    resources = [aws_sfn_state_machine.pipeline.arn]
+  }
+
+  statement {
     sid       = "DeadLetter"
     actions   = ["sqs:SendMessage"]
     resources = [for key in keys(local.jobs) : aws_sqs_queue.dlq[key].arn]
@@ -97,7 +103,7 @@ resource "aws_iam_role_policy" "scheduler" {
 }
 
 resource "aws_scheduler_schedule" "job" {
-  for_each = local.jobs
+  for_each = { for key, job in local.jobs : key => job if key != "production-refresh" }
 
   name                         = "randomify-${each.key}"
   group_name                   = aws_scheduler_schedule_group.this["jobs"].name
@@ -137,6 +143,38 @@ resource "aws_scheduler_schedule" "job" {
         security_groups  = [aws_security_group.jobs.id]
         subnets          = aws_subnet.public[*].id
       }
+    }
+  }
+}
+
+moved {
+  from = aws_scheduler_schedule.job["production-refresh"]
+  to   = aws_scheduler_schedule.pipeline
+}
+
+resource "aws_scheduler_schedule" "pipeline" {
+  name                         = "randomify-production-refresh"
+  group_name                   = aws_scheduler_schedule_group.this["jobs"].name
+  schedule_expression          = local.jobs["production-refresh"].cron
+  schedule_expression_timezone = "America/Los_Angeles"
+  state                        = contains(var.enabled_jobs, "production-refresh") ? "ENABLED" : "DISABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = aws_sfn_state_machine.pipeline.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input    = jsonencode({})
+
+    dead_letter_config {
+      arn = aws_sqs_queue.dlq["production-refresh"].arn
+    }
+
+    retry_policy {
+      maximum_event_age_in_seconds = local.jobs["production-refresh"].retry_age_seconds
+      maximum_retry_attempts       = 20
     }
   }
 }

@@ -83,6 +83,20 @@ locals {
       template = "\"randomify task stopped: <group> (<code>). <reason>\""
     }
 
+    pipeline-failed = {
+      description = "The production pipeline execution failed, timed out or was aborted"
+      pattern = {
+        source        = ["aws.states"]
+        "detail-type" = ["Step Functions Execution Status Change"]
+        detail = {
+          stateMachineArn = [aws_sfn_state_machine.pipeline.arn]
+          status          = ["FAILED", "TIMED_OUT", "ABORTED"]
+        }
+      }
+      paths    = { name = "$.detail.name", status = "$.detail.status" }
+      template = "\"randomify pipeline execution <name> ended <status>\""
+    }
+
     guardduty = {
       description = "GuardDuty finding with severity 4 or higher"
       pattern = {

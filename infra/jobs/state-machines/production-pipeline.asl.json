@@ -1,0 +1,288 @@
+{
+  "Comment": "Runs the production jobs in order, each only after the last exited 0",
+  "StartAt": "Init",
+  "TimeoutSeconds": ${total_timeout_seconds},
+  "States": {
+    "Init": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Assign": {
+        "resolveReruns": 0,
+        "weightsReruns": 0,
+        "thumbsReruns": 0
+      },
+      "Next": "RunRefresh"
+    },
+    "RunRefresh": {
+      "Type": "Task",
+      "QueryLanguage": "JSONata",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": ${steps["production-refresh"].timeout_seconds},
+      "Arguments": {
+        "Cluster": "${cluster_arn}",
+        "TaskDefinition": "${steps["production-refresh"].task_definition_arn}",
+        "PlatformVersion": "LATEST",
+        "CapacityProviderStrategy": [
+          {
+            "CapacityProvider": "${steps["production-refresh"].capacity_provider}",
+            "Weight": 1
+          }
+        ],
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              "${security_group_id}"
+            ],
+            "Subnets": ${jsonencode(subnet_ids)}
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.ServerException"
+          ],
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Next": "CheckRefresh"
+    },
+    "CheckRefresh": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
+          "Next": "RunResolve"
+        }
+      ],
+      "Default": "RefreshFailed"
+    },
+    "RefreshFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'RefreshFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The refresh task did not finish cleanly' %}"
+    },
+    "RunResolve": {
+      "Type": "Task",
+      "QueryLanguage": "JSONata",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": ${steps["production-resolve"].timeout_seconds},
+      "Arguments": {
+        "Cluster": "${cluster_arn}",
+        "TaskDefinition": "${steps["production-resolve"].task_definition_arn}",
+        "PlatformVersion": "LATEST",
+        "CapacityProviderStrategy": [
+          {
+            "CapacityProvider": "${steps["production-resolve"].capacity_provider}",
+            "Weight": 1
+          }
+        ],
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              "${security_group_id}"
+            ],
+            "Subnets": ${jsonencode(subnet_ids)}
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.ServerException"
+          ],
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
+          "Next": "CheckResolve"
+        }
+      ],
+      "Next": "CheckResolve"
+    },
+    "CheckResolve": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
+          "Next": "RunWeights"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $resolveReruns < ${max_reruns} %}",
+          "Assign": {
+            "resolveReruns": "{% $resolveReruns + 1 %}"
+          },
+          "Next": "RunResolve"
+        }
+      ],
+      "Default": "ResolveFailed"
+    },
+    "ResolveFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'ResolveFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The resolve task did not finish cleanly' %}"
+    },
+    "RunWeights": {
+      "Type": "Task",
+      "QueryLanguage": "JSONata",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": ${steps["production-weights"].timeout_seconds},
+      "Arguments": {
+        "Cluster": "${cluster_arn}",
+        "TaskDefinition": "${steps["production-weights"].task_definition_arn}",
+        "PlatformVersion": "LATEST",
+        "CapacityProviderStrategy": [
+          {
+            "CapacityProvider": "${steps["production-weights"].capacity_provider}",
+            "Weight": 1
+          }
+        ],
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              "${security_group_id}"
+            ],
+            "Subnets": ${jsonencode(subnet_ids)}
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.ServerException"
+          ],
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
+          "Next": "CheckWeights"
+        }
+      ],
+      "Next": "CheckWeights"
+    },
+    "CheckWeights": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
+          "Next": "RunThumbs"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $weightsReruns < ${max_reruns} %}",
+          "Assign": {
+            "weightsReruns": "{% $weightsReruns + 1 %}"
+          },
+          "Next": "RunWeights"
+        }
+      ],
+      "Default": "WeightsFailed"
+    },
+    "WeightsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'WeightsFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The weights task did not finish cleanly' %}"
+    },
+    "RunThumbs": {
+      "Type": "Task",
+      "QueryLanguage": "JSONata",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": ${steps["production-thumbs"].timeout_seconds},
+      "Arguments": {
+        "Cluster": "${cluster_arn}",
+        "TaskDefinition": "${steps["production-thumbs"].task_definition_arn}",
+        "PlatformVersion": "LATEST",
+        "CapacityProviderStrategy": [
+          {
+            "CapacityProvider": "${steps["production-thumbs"].capacity_provider}",
+            "Weight": 1
+          }
+        ],
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              "${security_group_id}"
+            ],
+            "Subnets": ${jsonencode(subnet_ids)}
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.ServerException"
+          ],
+          "IntervalSeconds": ${retry_interval_seconds},
+          "MaxAttempts": ${retry_max_attempts},
+          "BackoffRate": ${retry_backoff_rate}
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
+          "Next": "CheckThumbs"
+        }
+      ],
+      "Next": "CheckThumbs"
+    },
+    "CheckThumbs": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input.Containers[Name = 'job' and ExitCode = 0]) = 1 %}",
+          "Next": "Done"
+        },
+        {
+          "Condition": "{% ($count($states.input.Containers[Name = 'job' and ExitCode = 75]) = 1 or $states.input.StopCode = 'TaskFailedToStart') and $thumbsReruns < ${max_reruns} %}",
+          "Assign": {
+            "thumbsReruns": "{% $thumbsReruns + 1 %}"
+          },
+          "Next": "RunThumbs"
+        }
+      ],
+      "Default": "ThumbsFailed"
+    },
+    "ThumbsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'ThumbsFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The thumbs task did not finish cleanly' %}"
+    },
+    "Done": {
+      "Type": "Succeed"
+    }
+  }
+}
