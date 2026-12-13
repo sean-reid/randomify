@@ -12,7 +12,9 @@ export const EXIT_ROLES_FAILED = 4;
 
 export const CONTAINER = 'migrate';
 const POLL_MS = Number(process.env.POLL_MS) || 15_000;
-const DEADLINE_MS = 3 * 60 * 60_000;
+const DEADLINE_MS = Number(process.env.DEADLINE_MS) || 3 * 60 * 60_000;
+const RETRY_MS = Number(process.env.RETRY_MS) || 5_000;
+const POLL_ATTEMPTS = 4;
 
 const REGISTER_KEYS = [
   'family',
@@ -148,7 +150,13 @@ export async function migrateEnvironment({
   }
   log(`registered ${registered.taskDefinitionArn}`);
 
-  const network = `awsvpcConfiguration={subnets=[${subnets}],securityGroups=[${securityGroup}],assignPublicIp=ENABLED}`;
+  const network = JSON.stringify({
+    awsvpcConfiguration: {
+      subnets: subnets.split(',').map((subnet) => subnet.trim()),
+      securityGroups: [securityGroup],
+      assignPublicIp: 'ENABLED',
+    },
+  });
   const started = await aws([
     'ecs',
     'run-task',
@@ -171,13 +179,41 @@ export async function migrateEnvironment({
   const deadline = now() + DEADLINE_MS;
   let verdict;
   for (;;) {
-    verdict = judge(await aws(['ecs', 'describe-tasks', '--cluster', cluster, '--tasks', taskArn]));
-    if (verdict.outcome !== 'pending') break;
-    if (now() > deadline)
-      return {
+    try {
+      verdict = judge(
+        await withRetries(
+          () => aws(['ecs', 'describe-tasks', '--cluster', cluster, '--tasks', taskArn]),
+          sleep,
+        ),
+      );
+    } catch (error) {
+      verdict = {
         outcome: 'fail',
-        message: `the task was still running after ${DEADLINE_MS / 60_000} minutes`,
+        message: `could not poll the task after ${POLL_ATTEMPTS} attempts: ${error.message}`,
       };
+    }
+    if (verdict.outcome !== 'pending') break;
+    if (now() > deadline) {
+      verdict = {
+        outcome: 'fail',
+        message: `the task was still running at the ${DEADLINE_MS / 60_000} minute deadline and was stopped`,
+      };
+      try {
+        await aws([
+          'ecs',
+          'stop-task',
+          '--cluster',
+          cluster,
+          '--task',
+          taskArn,
+          '--reason',
+          'migrate deadline',
+        ]);
+      } catch (error) {
+        verdict.message = `${verdict.message.replace(' and was stopped', '')}, and stopping it failed: ${error.message}`;
+      }
+      break;
+    }
     await sleep(POLL_MS);
   }
   try {
@@ -188,6 +224,17 @@ export async function migrateEnvironment({
   return verdict;
 }
 
+async function withRetries(call, sleep) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= POLL_ATTEMPTS) throw error;
+      await sleep(RETRY_MS * attempt);
+    }
+  }
+}
+
 function required(name) {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is required`);
@@ -195,21 +242,26 @@ function required(name) {
 }
 
 async function main() {
-  const verdict = await migrateEnvironment({
-    aws: awsCli,
-    environment: required('ENVIRONMENT'),
-    image: required('IMAGE'),
-    cluster: process.env.CLUSTER || 'randomify-jobs',
-    subnets: required('SUBNETS'),
-    securityGroup: required('SECURITY_GROUP'),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    log: console.log,
-  });
-  if (verdict.outcome === 'warn') console.log(`::warning title=migrate::${verdict.message}`);
-  else if (verdict.outcome === 'fail') {
-    console.log(`::error title=migrate::${verdict.message}`);
+  try {
+    const verdict = await migrateEnvironment({
+      aws: awsCli,
+      environment: required('ENVIRONMENT'),
+      image: required('IMAGE'),
+      cluster: process.env.CLUSTER || 'randomify-jobs',
+      subnets: required('SUBNETS'),
+      securityGroup: required('SECURITY_GROUP'),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      log: console.log,
+    });
+    if (verdict.outcome === 'warn') console.log(`::warning title=migrate::${verdict.message}`);
+    else if (verdict.outcome === 'fail') {
+      console.log(`::error title=migrate::${verdict.message}`);
+      process.exitCode = 1;
+    } else console.log(verdict.message);
+  } catch (error) {
+    console.log(`::error title=migrate::${error.message}`);
     process.exitCode = 1;
-  } else console.log(verdict.message);
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

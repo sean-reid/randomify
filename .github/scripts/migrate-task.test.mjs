@@ -44,6 +44,7 @@ const taskDefinition = {
   compatibilities: ['EC2', 'FARGATE'],
   registeredAt: '2026-01-01T00:00:00Z',
   registeredBy: 'arn:aws:iam::111122223333:user/example',
+  deregisteredAt: '2026-01-02T00:00:00Z',
   requiresAttributes: [{ name: 'ecs.capability.execution-role-awslogs' }],
   family: 'randomify-dev-migrate',
   taskRoleArn: 'arn:aws:iam::111122223333:role/task',
@@ -186,11 +187,19 @@ async function stubAws(responses) {
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const dir = ${JSON.stringify(dir)};
-fs.appendFileSync(dir + '/calls.log', JSON.stringify(process.argv.slice(2)) + '\\n');
-const key = process.argv[2] + ' ' + process.argv[3];
+const args = process.argv.slice(2);
+fs.appendFileSync(dir + '/calls.log', JSON.stringify(args) + '\\n');
+const input = args.find((arg) => arg.startsWith('file://'));
+if (input) fs.copyFileSync(input.slice(7), dir + '/registered.json');
+const key = args[0] + ' ' + args[1];
 const queue = JSON.parse(fs.readFileSync(dir + '/responses.json', 'utf8'));
-const next = (queue[key] || []).shift();
+const list = queue[key] || [];
+const next = list.length > 1 || !list[0]?.__repeat ? list.shift() : list[0];
 fs.writeFileSync(dir + '/responses.json', JSON.stringify(queue));
+if (next?.__error) {
+  console.error(next.__error);
+  process.exit(255);
+}
 console.log(JSON.stringify(next ?? {}));
 `,
   );
@@ -198,29 +207,28 @@ console.log(JSON.stringify(next ?? {}));
   return dir;
 }
 
-async function runCli(exitCode) {
+const registeredRevision = {
+  ...taskDefinition,
+  revision: 2,
+  taskDefinitionArn: taskDefinition.taskDefinitionArn.replace(':1', ':2'),
+};
+const running = { tasks: [{ taskArn, lastStatus: 'RUNNING', containers: [] }], failures: [] };
+const logPages = [
+  { events: [{ message: 'schema is up to date' }], nextForwardToken: 'f/1' },
+  { events: [], nextForwardToken: 'f/1' },
+];
+
+async function runCli(polls, extra = {}, env = {}) {
   const dir = await stubAws({
     'ecs describe-task-definition': [{ taskDefinition }],
-    'ecs register-task-definition': [
-      {
-        taskDefinition: {
-          ...taskDefinition,
-          revision: 2,
-          taskDefinitionArn: taskDefinition.taskDefinitionArn.replace(':1', ':2'),
-        },
-      },
-    ],
+    'ecs register-task-definition': [{ taskDefinition: registeredRevision }],
     'ecs run-task': [{ tasks: [{ taskArn }], failures: [] }],
-    'ecs describe-tasks': [
-      { tasks: [{ taskArn, lastStatus: 'RUNNING', containers: [] }], failures: [] },
-      stopped({ exitCode }),
-    ],
-    'logs get-log-events': [
-      { events: [{ message: 'schema is up to date' }], nextForwardToken: 'f/1' },
-      { events: [], nextForwardToken: 'f/1' },
-    ],
+    'ecs describe-tasks': polls,
+    'ecs stop-task': [{}],
+    'logs get-log-events': logPages,
+    ...extra,
   });
-  const env = {
+  const cliEnv = {
     ...process.env,
     PATH: `${dir}:${process.env.PATH}`,
     ENVIRONMENT: 'dev',
@@ -228,8 +236,10 @@ async function runCli(exitCode) {
     SUBNETS: 'subnet-a,subnet-b',
     SECURITY_GROUP: 'sg-1',
     POLL_MS: '10',
+    RETRY_MS: '5',
+    ...env,
   };
-  const result = await run(process.execPath, [script], { env }).then(
+  const result = await run(process.execPath, [script], { env: cliEnv }).then(
     ({ stdout }) => ({ code: 0, stdout }),
     (error) => ({ code: error.code, stdout: error.stdout }),
   );
@@ -237,30 +247,117 @@ async function runCli(exitCode) {
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
-  return { ...result, calls };
+  const registered = await readFile(join(dir, 'registered.json'), 'utf8').then(
+    JSON.parse,
+    () => null,
+  );
+  return { ...result, calls, registered };
 }
 
+const exits = (exitCode) => [running, stopped({ exitCode })];
+
 test('the CLI runs the task end to end through the aws binary', { timeout: 60_000 }, async () => {
-  const { code, stdout, calls } = await runCli(0);
+  const { code, stdout, calls, registered } = await runCli(exits(0));
   assert.equal(code, 0);
   assert.match(stdout, /schema is up to date/);
   const runTask = calls.find((c) => c[1] === 'run-task');
-  assert.ok(runTask.includes(taskDefinition.taskDefinitionArn.replace(':1', ':2')));
-  assert.ok(
-    runTask.some((arg) => arg.includes('subnets=[subnet-a,subnet-b],securityGroups=[sg-1]')),
-  );
+  assert.ok(runTask.includes(registeredRevision.taskDefinitionArn));
+  assert.equal(registered.containerDefinitions[0].image, 'example/repo@sha256:new');
+  for (const key of [
+    'taskDefinitionArn',
+    'revision',
+    'status',
+    'requiresAttributes',
+    'compatibilities',
+    'registeredAt',
+    'registeredBy',
+    'deregisteredAt',
+  ]) {
+    assert.equal(key in registered, false, key);
+  }
 });
 
+test(
+  'the network configuration is JSON with the given subnets and group',
+  { timeout: 60_000 },
+  async () => {
+    const { calls } = await runCli(exits(0));
+    const runTask = calls.find((c) => c[1] === 'run-task');
+    const network = JSON.parse(runTask[runTask.indexOf('--network-configuration') + 1]);
+    assert.deepEqual(network, {
+      awsvpcConfiguration: {
+        subnets: ['subnet-a', 'subnet-b'],
+        securityGroups: ['sg-1'],
+        assignPublicIp: 'ENABLED',
+      },
+    });
+  },
+);
+
 test('the CLI exits non-zero and annotates an error on exit 3', { timeout: 60_000 }, async () => {
-  const { code, stdout } = await runCli(EXIT_INDEX_FAILED);
+  const { code, stdout } = await runCli(exits(EXIT_INDEX_FAILED));
   assert.equal(code, 1);
   assert.match(stdout, /::error title=migrate::/);
 });
 
 test('the CLI exits zero and annotates a warning on exit 4', { timeout: 60_000 }, async () => {
-  const { code, stdout } = await runCli(EXIT_ROLES_FAILED);
+  const { code, stdout } = await runCli(exits(EXIT_ROLES_FAILED));
   assert.equal(code, 0);
   assert.match(stdout, /::warning title=migrate::/);
+});
+
+test('a task that failed to start with no exit code fails', { timeout: 60_000 }, async () => {
+  const response = stopped(
+    { reason: 'CannotPullContainerError: pull access denied' },
+    { stopCode: 'TaskFailedToStart', stoppedReason: 'Task failed to start' },
+  );
+  const { code, stdout } = await runCli([response]);
+  assert.equal(code, 1);
+  assert.match(stdout, /::error title=migrate::.*CannotPullContainerError/);
+});
+
+test('a transient describe-tasks failure is retried', { timeout: 60_000 }, async () => {
+  const { code, calls } = await runCli([
+    { __error: 'Connection reset by peer' },
+    { __error: 'Throttling: Rate exceeded' },
+    stopped({ exitCode: 0 }),
+  ]);
+  assert.equal(code, 0);
+  assert.equal(calls.filter((c) => c[1] === 'describe-tasks').length, 3);
+});
+
+test(
+  'describe-tasks failing every time ends in an annotated failure',
+  { timeout: 60_000 },
+  async () => {
+    const { code, stdout, calls } = await runCli([
+      { __error: 'Connection reset by peer', __repeat: true },
+    ]);
+    assert.equal(code, 1);
+    assert.match(stdout, /::error title=migrate::could not poll the task/);
+    assert.equal(calls.filter((c) => c[1] === 'describe-tasks').length, 4);
+  },
+);
+
+test('an unexpected aws failure is annotated, not a stack trace', { timeout: 60_000 }, async () => {
+  const { code, stdout } = await runCli(exits(0), {
+    'ecs register-task-definition': [{ __error: 'AccessDenied' }],
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /::error title=migrate::/);
+});
+
+test('the deadline stops the task, prints the log and fails', { timeout: 60_000 }, async () => {
+  const { code, stdout, calls } = await runCli(
+    [{ ...running, __repeat: true }],
+    {},
+    { DEADLINE_MS: '60' },
+  );
+  assert.equal(code, 1);
+  const stop = calls.find((c) => c[1] === 'stop-task');
+  assert.ok(stop.includes(taskArn));
+  assert.match(stdout, /schema is up to date/);
+  assert.match(stdout, /::error title=migrate::the task was still running/);
 });
 
 test('a task that fails to start fails the run', async () => {
