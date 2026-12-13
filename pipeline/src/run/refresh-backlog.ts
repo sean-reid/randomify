@@ -10,6 +10,8 @@ export interface RefreshBacklogOptions {
   databaseUrl: string;
   /** Cap on candidates; dev and staging keep the corpus tiny with this. */
   candidateLimit?: number | undefined;
+  /** DuckDB memory_limit for the extract query. */
+  memoryLimit?: string | undefined;
 }
 
 export interface RefreshBacklogResult {
@@ -28,6 +30,7 @@ export async function rebuildBacklog(opts: RefreshBacklogOptions): Promise<Refre
   try {
     const recordings = await extractMusicBrainz(opts.dumpDir, opts.candidateLimit, {
       tempDirectory: spillDirectory(opts.dumpDir),
+      memoryLimit: opts.memoryLimit,
     });
     await populateBacklog(client, recordings);
     return { candidates: recordings.length, cap: opts.candidateLimit ?? null };

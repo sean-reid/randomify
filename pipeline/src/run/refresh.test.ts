@@ -95,6 +95,20 @@ describe('runRefresh', () => {
     await expect(stat(scratch)).rejects.toThrow();
   });
 
+  it('hands the DuckDB memory limit to the rebuild', async () => {
+    const opts = await start(CORE_TABLES);
+    let seen: string | undefined;
+    await runRefresh({
+      ...opts,
+      memoryLimit: '3276MB',
+      rebuild: async ({ memoryLimit }) => {
+        seen = memoryLimit;
+        return { candidates: 0, cap: null };
+      },
+    });
+    expect(seen).toBe('3276MB');
+  });
+
   it('logs a final download line for each archive', async () => {
     const opts = await start(CORE_TABLES);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -314,5 +328,15 @@ describe('refreshConfig', () => {
 
   it('requires DATABASE_URL', () => {
     expect(() => refreshConfig({})).toThrow(/DATABASE_URL/);
+  });
+
+  it('reads the DuckDB memory limit and refuses a malformed one', () => {
+    const env = { DATABASE_URL: 'postgres://x' };
+    expect(refreshConfig({ ...env, DUCKDB_MEMORY_LIMIT: '3276MB' }).memoryLimit).toBe('3276MB');
+    for (const bad of ['3276', '0MB', '3 GB', '1TB; DROP']) {
+      expect(() => refreshConfig({ ...env, DUCKDB_MEMORY_LIMIT: bad })).toThrow(
+        /invalid DUCKDB_MEMORY_LIMIT/,
+      );
+    }
   });
 });

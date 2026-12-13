@@ -49,6 +49,8 @@ export interface RunRefreshOptions {
   onLost?: ((error: Error) => void) | undefined;
   /** Rebuilds the backlog from the extracted tables; tests replace it. */
   rebuild?: ((opts: RefreshBacklogOptions) => Promise<RefreshBacklogResult>) | undefined;
+  /** DuckDB memory_limit for the backlog rebuild. */
+  memoryLimit?: string | undefined;
   /** Extracted tables shared between runs of the same dump. */
   cache?: DumpCache | undefined;
   /** Network overrides for the dump download (test servers). */
@@ -119,6 +121,7 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
             dumpDir,
             databaseUrl: opts.databaseUrl,
             candidateLimit: opts.candidateLimit,
+            memoryLimit: opts.memoryLimit,
           });
         } catch (error) {
           stopSaving.abort(error);
