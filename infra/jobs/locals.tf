@@ -17,7 +17,7 @@ locals {
       environment = "production", job = "resolve"
       cpu         = 256, memory = 512, storage = 21, scratch = false
       env         = { RESOLVE_LIMIT = "180000", CHECKPOINT_SIZE = "25000" }
-      cap_seconds = 5 * local.hour, retry_age_seconds = 2 * local.hour
+      cap_seconds = 5 * local.hour, retry_age_seconds = local.hour / 2
       cron        = "cron(0 6 * * ? *)", spot = true
     }
     "production-weights" = {
