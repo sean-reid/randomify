@@ -3,7 +3,7 @@ import type { ServingRows, SqlClient } from './export.js';
 
 /**
  * Incrementally upsert a batch of newly-resolved recordings into the serving
- * corpus, without touching the rest of it. Used by the hourly resolve job
+ * corpus, without touching the rest of it. Used by the resolve job
  * (unlike exportCorpus, which truncate-reloads the whole corpus). Weights are
  * not touched here; they are recomputed by the separate weight-rebuild job.
  */
