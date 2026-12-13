@@ -19,6 +19,8 @@ COPY --from=build --chown=65532:65532 /out/package.json ./package.json
 COPY --from=build --chown=65532:65532 /out/node_modules ./node_modules
 COPY --from=build --chown=65532:65532 /out/dist ./dist
 COPY --from=build --chown=65532:65532 /scratch /scratch
+# Fargate gives a task volume the image directory's owner only when the path is a VOLUME.
+VOLUME ["/scratch", "/tmp"]
 ENV NODE_ENV=production
 USER 65532:65532
 CMD ["dist/run/job.js"]
