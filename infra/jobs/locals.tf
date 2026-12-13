@@ -17,22 +17,22 @@ locals {
       environment = "production", job = "resolve"
       cpu         = 256, memory = 512, storage = 21, scratch = false
       env         = { RESOLVE_LIMIT = "180000", CHECKPOINT_SIZE = "25000" }
-      cap_seconds = 5 * local.hour, retry_age_seconds = 2 * local.hour
-      cron        = "cron(0 6,18 * * ? *)", spot = true
+      cap_seconds = 5 * local.hour, retry_age_seconds = local.hour / 2
+      cron        = "cron(0 6 * * ? *)", spot = true
     }
     "production-weights" = {
       environment = "production", job = "weights"
       cpu         = 1024, memory = 2048, storage = 21, scratch = false
       env         = {}
       cap_seconds = local.hour, retry_age_seconds = 2 * local.hour
-      cron        = "cron(0 5 * * ? *)", spot = true
+      cron        = "cron(30 11 * * ? *)", spot = true
     }
     "production-thumbs" = {
       environment = "production", job = "thumbs"
       cpu         = 256, memory = 512, storage = 21, scratch = false
       env         = {}
-      cap_seconds = local.hour / 2, retry_age_seconds = local.hour / 2
-      cron        = "cron(0 * * * ? *)", spot = true
+      cap_seconds = local.hour, retry_age_seconds = local.hour / 2
+      cron        = "cron(45 11 * * ? *)", spot = true
     }
     "staging-load" = {
       environment = "staging", job = "load"
