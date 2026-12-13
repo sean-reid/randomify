@@ -170,11 +170,6 @@ async function downloadVerified(
   const part = `${dest}${PART_SUFFIX}`;
   const hash = createHash('sha256');
   const res = await request(url, net);
-  const length = Number(res.headers['content-length']);
-  const meter = onDownload?.(
-    basename(dest),
-    Number.isFinite(length) && length > 0 ? length : undefined,
-  );
   let handle;
   try {
     handle = await openFile(part, 'wx');
@@ -188,6 +183,11 @@ async function downloadVerified(
     throw err;
   }
   inFlightParts.add(part);
+  const length = Number(res.headers['content-length']);
+  const meter = onDownload?.(
+    basename(dest),
+    Number.isFinite(length) && length > 0 ? length : undefined,
+  );
   try {
     await pipeline(
       res,

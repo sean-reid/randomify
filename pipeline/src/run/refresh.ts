@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { extractDump } from './extract-dump.js';
 import { fetchDump, type FetchDumpOptions } from './fetch-dump.js';
 import { withJobLock } from './job-lock.js';
-import { progressMeter } from './progress.js';
+import { progressMeter, type ProgressMeter } from './progress.js';
 import {
   rebuildBacklog,
   type RefreshBacklogOptions,
@@ -124,13 +124,15 @@ async function extractAndDrop(
   required: readonly string[],
   signal: AbortSignal | undefined,
 ): Promise<void> {
+  let progress: ProgressMeter | undefined;
   try {
-    const progress = progressMeter({
+    progress = progressMeter({
       label: `extract ${basename(archive)}`,
       total: (await stat(archive)).size,
     });
     await extractDump({ archive, outDir, required, progress, ...(signal ? { signal } : {}) });
   } finally {
+    progress?.stop();
     await removeQuietly(archive);
   }
 }
