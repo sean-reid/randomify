@@ -103,6 +103,38 @@ variables {
 run "pipeline_definition" {
   command = plan
 
+  override_resource {
+    target = aws_ecs_task_definition.job["production-refresh"]
+    values = {
+      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-refresh:1"
+      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-refresh"
+    }
+  }
+
+  override_resource {
+    target = aws_ecs_task_definition.job["production-resolve"]
+    values = {
+      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-resolve:1"
+      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-resolve"
+    }
+  }
+
+  override_resource {
+    target = aws_ecs_task_definition.job["production-weights"]
+    values = {
+      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-weights:1"
+      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-weights"
+    }
+  }
+
+  override_resource {
+    target = aws_ecs_task_definition.job["production-thumbs"]
+    values = {
+      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-thumbs:1"
+      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-thumbs"
+    }
+  }
+
   assert {
     condition = alltrue([
       for key, state in {
@@ -124,7 +156,7 @@ run "pipeline_definition" {
         production-weights = "RunWeights"
         production-thumbs  = "RunThumbs"
       } :
-      jsondecode(local.pipeline_definition).States[state].Arguments.TaskDefinition == aws_ecs_task_definition.job[key].arn
+      jsondecode(local.pipeline_definition).States[state].Arguments.TaskDefinition == "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-${key}:1"
     ])
     error_message = "a task state runs the wrong task definition"
   }
