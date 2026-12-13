@@ -40,6 +40,7 @@ resource "aws_ecs_task_definition" "job" {
     image                  = "${aws_ecr_repository.pipeline.repository_url}@${var.image_digest}"
     command                = ["dist/run/job.js", each.value.job]
     essential              = true
+    memory                 = each.value.memory
     user                   = "65532"
     readonlyRootFilesystem = true
     stopTimeout            = 120
