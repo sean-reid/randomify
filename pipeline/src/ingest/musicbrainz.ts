@@ -1,5 +1,6 @@
-import { DuckDBInstance } from '@duckdb/node-api';
+import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedRecording } from './ingest.js';
 
@@ -187,13 +188,44 @@ function parseLinks(value: unknown): Record<string, string> {
   return out;
 }
 
+/**
+ * An in-memory DuckDB that spills to tempDirectory, since its default `.tmp`
+ * sits in the working directory. Under a container memory limit it takes half,
+ * leaving the rest to the Node heap that receives its rows.
+ */
+export function openDuckDb(
+  tempDirectory?: string,
+  containerBytes: number = process.constrainedMemory?.() ?? 0,
+): Promise<DuckDBInstance> {
+  const config: Record<string, string> = {};
+  if (tempDirectory) config.temp_directory = tempDirectory;
+  // Without a limit Node reports 0 or a huge sentinel; only a value under physical memory is one.
+  if (containerBytes > 0 && containerBytes < totalmem()) {
+    config.memory_limit = `${Math.max(1, Math.floor(containerBytes / 2 / 2 ** 20))}MB`;
+  }
+  return DuckDBInstance.create(':memory:', config);
+}
+
 export async function extractMusicBrainz(
   dumpDir: string,
   limit?: number,
+  opts: { tempDirectory?: string } = {},
 ): Promise<NormalizedRecording[]> {
-  const instance = await DuckDBInstance.create(':memory:');
+  const instance = await openDuckDb(opts.tempDirectory);
   const connection = await instance.connect();
+  try {
+    return await extractRows(connection, dumpDir, limit);
+  } finally {
+    connection.closeSync();
+    instance.closeSync();
+  }
+}
 
+async function extractRows(
+  connection: DuckDBConnection,
+  dumpDir: string,
+  limit: number | undefined,
+): Promise<NormalizedRecording[]> {
   for (const [alias, columns] of Object.entries(TABLES)) {
     const filePath = join(dumpDir, FILES[alias]!);
 

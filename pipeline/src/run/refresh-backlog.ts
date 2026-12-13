@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { extractMusicBrainz } from '../ingest/musicbrainz.js';
 import { populateBacklog } from './backlog.js';
 import { createLoadClient } from './db.js';
@@ -16,11 +17,18 @@ export interface RefreshBacklogResult {
   cap: number | null;
 }
 
+/** DuckDB's spill directory: beside the extracted tables, so it goes when the scratch does. */
+export function spillDirectory(dumpDir: string): string {
+  return join(dirname(dumpDir), 'duckdb-tmp');
+}
+
 /** Rebuild the candidate backlog from an extracted dump. The caller holds the refresh lock. */
 export async function rebuildBacklog(opts: RefreshBacklogOptions): Promise<RefreshBacklogResult> {
   const client = createLoadClient(opts.databaseUrl);
   try {
-    const recordings = await extractMusicBrainz(opts.dumpDir, opts.candidateLimit);
+    const recordings = await extractMusicBrainz(opts.dumpDir, opts.candidateLimit, {
+      tempDirectory: spillDirectory(opts.dumpDir),
+    });
     await populateBacklog(client, recordings);
     return { candidates: recordings.length, cap: opts.candidateLimit ?? null };
   } finally {
