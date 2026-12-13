@@ -213,7 +213,7 @@ async function apiCanRead(): Promise<void> {
 
 const MIGRATE_CLI = new URL('../../dist/run/migrate.js', import.meta.url).pathname;
 
-/** The real migrate CLI against `url`, as the laptop's cron or an operator runs it. */
+/** The real migrate CLI against `url`, as an operator runs it. */
 function runMigrate(
   url: string,
   ...args: string[]
@@ -548,7 +548,7 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
 
   it('refuses an owner-run rebuild once the tables are handed off', async () => {
     await expect(as(ownerUrl(), (c) => rebuildWeights(c))).rejects.toThrow(
-      /belong to job_weights now; run the weights job as job_weights/,
+      /belong to job_weights now; run the weights job with job_weights's DATABASE_URL/,
     );
     expect(await weightTablesIn('weights')).toBe(6);
     expect(await weightTablesIn('public')).toBe(0);

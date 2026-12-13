@@ -3,7 +3,7 @@ import { pingUrl } from './job-types.js';
 import { resolveConfig, runResolve } from './resolve-job.js';
 
 /**
- * Incremental resolve pass for the drain cron. Reads DATABASE_URL, LIMIT
+ * Incremental resolve pass. Reads DATABASE_URL, LIMIT
  * (default 1000), CHECKPOINT_SIZE (optional) and HEALTHCHECK_URL, which is
  * pinged after every checkpoint.
  */

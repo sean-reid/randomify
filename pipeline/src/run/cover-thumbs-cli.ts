@@ -4,7 +4,7 @@ import { pingUrl } from './job-types.js';
 import { runThumbs, thumbsConfig } from './thumbs-job.js';
 
 /**
- * Cover-thumb fill cron entry. Exits 2 when the CDN pushed back and the run
+ * Cover-thumb fill CLI. Exits 2 when the CDN pushed back and the run
  * stopped early. Reads DATABASE_URL, LIMIT, BATCH_SIZE, MIN_INTERVAL_MS,
  * MAX_MINUTES (stop after the batch that crosses this budget, default 55) and
  * HEALTHCHECK_URL, which is pinged after every batch.
