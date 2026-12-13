@@ -29,21 +29,37 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  staging:
+  image:
     needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/push-image.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  staging:
+    needs: [release-please, image]
     if: needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/deploy-env.yml
     secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
     with:
       environment: staging
       wrangler_env: staging
       api_host: api.staging.randomify.net
+      image: ${{ needs.image.outputs.image }}
 
   production:
-    needs: staging
+    needs: [staging, image]
     uses: ./.github/workflows/deploy-env.yml
     secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
     with:
       environment: production
       wrangler_env: production
       api_host: api.randomify.net
+      image: ${{ needs.image.outputs.image }}
