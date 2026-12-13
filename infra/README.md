@@ -24,7 +24,7 @@ The bootstrap state stays local and is not backed up. If it is lost, run `tofu i
 
 ## Setting a secret
 
-Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <role>` instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
+Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <role>` with `NEON_API_KEY` and `NEON_PROJECT_ID` set instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
 
 ```sh
 read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type SecureString \

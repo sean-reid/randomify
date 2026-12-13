@@ -25,7 +25,9 @@ import { applyJobRoles } from './job-roles-plan.js';
 import { JobRolesError, exitCodeFor, EXIT_ROLES_FAILED, migrate } from './migrate-schema.js';
 import { PostgresResolutionCache } from './postgres-cache.js';
 import { rebuildWeights } from './rebuild-weights.js';
-import { realDeps, rotate, rotateApi, scramVerifier } from './rotate-role.js';
+import { resetRolePassword } from './neon-password.js';
+import { rotate, rotateApi, setSqlPassword, type RotateDeps } from './rotate-role.js';
+import { fakeNeonApi } from '../testing/fake-neon-api.js';
 import { resolveBacklog } from './resolve-backlog.js';
 
 const adminUrl = process.env.PG_TEST_URL;
@@ -48,6 +50,30 @@ function urlFor(user: string, password: string, database = DATABASE): string {
 
 const ownerUrl = (): string => urlFor(OWNER, PASSWORD);
 const roleUrl = (role: string): string => urlFor(role, PASSWORD);
+
+/** A Neon API stand-in that sets the password on the test server, as Neon's control plane would. */
+function neonReset(): RotateDeps['resetPassword'] {
+  const api = fakeNeonApi({
+    key: 'test-key',
+    endpoint: 'ep-test-1',
+    setPassword: async (role, password) => {
+      const rows = await adminQuery(
+        `SELECT rolpassword IS NOT NULL AS has FROM pg_authid WHERE rolname = '${role}'`,
+      );
+      if (!rows[0]?.has) return false;
+      await adminQuery(`ALTER ROLE ${role} PASSWORD '${password}'`);
+      return true;
+    },
+  });
+  const deps = {
+    fetch: api.fetch,
+    sleep: () => Promise.resolve(),
+    setSqlPassword: (role: string, password: string | null) =>
+      setSqlPassword(ownerUrl(), role, password),
+    throwaway: () => 'throwaway0123',
+  };
+  return (role) => resetRolePassword(deps, 'test-key', 'prj-1', 'ep-test-1', role);
+}
 
 async function adminQuery(sql: string, database = 'postgres'): Promise<Record<string, unknown>[]> {
   const client = new Client({
@@ -1104,9 +1130,8 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     it('rotates to a 600 file that logs in as api_reader, refuses a second write, and prints no secret', async () => {
       const out = join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');
       const printed: string[] = [];
-      const real = realDeps(ownerUrl());
       const deps = {
-        setRolePassword: real.setRolePassword,
+        resetPassword: neonReset(),
         checkLogin: async (url: string): Promise<string> => {
           const u = new URL(url);
           u.host = new URL(adminUrl!).host;
@@ -1149,21 +1174,6 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
     });
   });
 
-  it('logs in over SCRAM with the plaintext behind a locally computed verifier', async () => {
-    const password = 'p4ss-w0rd_for-the-test';
-    await adminQuery(`ALTER ROLE job_thumbs PASSWORD '${scramVerifier(password)}'`);
-    const stored = await adminQuery(
-      `SELECT rolpassword FROM pg_authid WHERE rolname = 'job_thumbs'`,
-    );
-    expect(String(stored[0]!.rolpassword)).toMatch(/^SCRAM-SHA-256\$4096:/);
-    const good = new Client({ connectionString: urlFor('job_thumbs', password) });
-    await good.connect();
-    expect((await good.query('SELECT current_user AS u')).rows[0]).toEqual({ u: 'job_thumbs' });
-    await good.end();
-    const bad = new Client({ connectionString: urlFor('job_thumbs', `${password}x`) });
-    await expect(bad.connect()).rejects.toThrow(/password authentication failed/);
-  });
-
   it('rotates a role end to end: the stored URL logs in and the old password stops working', async () => {
     const written: Record<string, string> = {};
     const local = (url: string): string => {
@@ -1173,11 +1183,10 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       u.search = '';
       return u.toString();
     };
-    const real = realDeps(ownerUrl());
     await rotate(
       { environment: 'dev', job: 'resolve', ownerUrl: ownerUrl() },
       {
-        setRolePassword: real.setRolePassword,
+        resetPassword: neonReset(),
         putParameter: (name, value) => {
           written[name] = value;
           return Promise.resolve();
@@ -1201,5 +1210,21 @@ describe.skipIf(!adminUrl)('per-job database roles', () => {
       new Client({ connectionString: roleUrl('job_resolve') }).connect(),
     ).rejects.toThrow(/password authentication failed/);
     expect(await refused(local(url), 'SELECT 1')).toBe('ALLOWED');
+  });
+
+  it('gives a role created without a password a throwaway, then the reset replaces it', async () => {
+    await adminQuery('ALTER ROLE job_thumbs PASSWORD NULL');
+    try {
+      const password = await neonReset()('job_thumbs');
+      const login = new Client({ connectionString: urlFor('job_thumbs', password) });
+      await login.connect();
+      expect((await login.query('SELECT current_user AS u')).rows[0]).toEqual({ u: 'job_thumbs' });
+      await login.end();
+      await expect(
+        new Client({ connectionString: urlFor('job_thumbs', 'throwaway0123') }).connect(),
+      ).rejects.toThrow(/password authentication failed/);
+    } finally {
+      await adminQuery(`ALTER ROLE job_thumbs PASSWORD '${PASSWORD}'`);
+    }
   });
 });
