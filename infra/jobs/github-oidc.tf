@@ -50,6 +50,7 @@ data "aws_iam_policy_document" "github_push" {
   statement {
     sid = "PushImages"
     actions = [
+      "ecr:DescribeImages",
       "ecr:BatchCheckLayerAvailability",
       "ecr:InitiateLayerUpload",
       "ecr:UploadLayerPart",
@@ -97,7 +98,7 @@ data "aws_iam_policy_document" "github_migrate" {
 
   statement {
     sid       = "DescribeMigrate"
-    actions   = ["ecs:DescribeTasks"]
+    actions   = ["ecs:DescribeTasks", "ecs:StopTask"]
     resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task/${aws_ecs_cluster.jobs.name}/*"]
 
     condition {

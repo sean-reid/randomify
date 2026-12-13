@@ -157,9 +157,4 @@ resource "aws_ecs_task_definition" "migrate" {
       }
     }
   }])
-
-  # The deploy workflow registers newer revisions with the image it just pushed.
-  lifecycle {
-    ignore_changes = [container_definitions]
-  }
 }
