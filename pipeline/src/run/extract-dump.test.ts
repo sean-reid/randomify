@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
 import { extractDump } from './extract-dump.js';
@@ -207,6 +208,47 @@ describe('extractDump', () => {
     await expect(
       extractDump({ archive, outDir, required: ['recording'], signal: AbortSignal.abort() }),
     ).rejects.toThrow();
+    expect(await leftovers()).toEqual([]);
+  });
+});
+
+describe('extractDump decoders', () => {
+  const members: Member[] = [
+    { name: 'mbdump/recording', data: '1\tabc\n'.repeat(5000) },
+    { name: 'mbdump/work', data: 'skip\n' },
+  ];
+
+  it('extracts from a stream through a native bzip2 decoder', async () => {
+    const bytes = bzip2(await tarBytes(members));
+    await extractDump({
+      archive: Readable.from([bytes.subarray(0, 100), bytes.subarray(100)]),
+      outDir,
+      required: ['recording'],
+      decoder: 'bzip2',
+    });
+    expect(await readFile(join(outDir, 'mbdump/recording'), 'utf8')).toBe('1\tabc\n'.repeat(5000));
+  });
+
+  it('fails and leaves nothing when the native decoder rejects the bytes', async () => {
+    const bytes = Buffer.from(bzip2(await tarBytes(members)));
+    bytes[bytes.length >> 1] = (bytes[bytes.length >> 1] ?? 0) ^ 0xff;
+    await writeFile(archive, bytes);
+    await expect(
+      extractDump({ archive, outDir, required: ['recording'], decoder: 'bzip2' }),
+    ).rejects.toThrow(/bzip2 exited with|is a|missing|escapes|Unexpected|invalid|header/i);
+    expect(await leftovers()).toEqual([]);
+  });
+
+  it('fails when the native decoder cannot start', async () => {
+    await write(members);
+    await expect(
+      extractDump({
+        archive,
+        outDir,
+        required: ['recording'],
+        decoder: join(work, 'no-such-decoder'),
+      }),
+    ).rejects.toThrow(/ENOENT/);
     expect(await leftovers()).toEqual([]);
   });
 });

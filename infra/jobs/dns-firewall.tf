@@ -18,6 +18,7 @@ locals {
     "logs.${local.endpoint_suffix}",
     "ssm.${local.endpoint_suffix}",
     "guardduty-data.${local.endpoint_suffix}",
+    "${local.dump_cache_bucket}.s3.${local.endpoint_suffix}",
   ]
 }
 

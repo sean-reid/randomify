@@ -4,6 +4,7 @@ import { mkdir, open as openFile, rename, rm } from 'node:fs/promises';
 import { get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { basename, join } from 'node:path';
+import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createMessage, readKey, readSignature, verify } from 'openpgp';
 import { MUSICBRAINZ_KEY_FINGERPRINT, MUSICBRAINZ_PUBLIC_KEY } from './musicbrainz-key.js';
@@ -40,6 +41,13 @@ export interface FetchDumpOptions {
   signal?: AbortSignal;
   /** Called per archive with its size when the server sends one; returns the byte counter. */
   onDownload?: (archive: string, total: number | undefined) => ProgressMeter;
+  /**
+   * Takes each archive's bytes as they arrive instead of writing the archive
+   * to outDir. The checksum is compared once both the download and the
+   * consumer finish, so a mismatch fails the fetch after the consumer has run:
+   * the caller discards what the consumer wrote.
+   */
+  consume?: (archive: string, body: Readable) => Promise<void>;
 }
 
 interface Net {
@@ -159,6 +167,69 @@ export function removeInFlightParts(): void {
   inFlightParts.clear();
 }
 
+function meterFor(
+  res: IncomingMessage,
+  name: string,
+  onDownload: FetchDumpOptions['onDownload'],
+): ProgressMeter | undefined {
+  const length = Number(res.headers['content-length']);
+  return onDownload?.(name, Number.isFinite(length) && length > 0 ? length : undefined);
+}
+
+function hashing(hash: ReturnType<typeof createHash>, meter: ProgressMeter | undefined) {
+  return async function* (source: AsyncIterable<Buffer>) {
+    for await (const chunk of source) {
+      hash.update(chunk);
+      meter?.add(chunk.length);
+      yield chunk;
+    }
+  };
+}
+
+function checkSum(url: URL, hash: ReturnType<typeof createHash>, expected: string): void {
+  const actual = hash.digest('hex');
+  if (actual !== expected) {
+    throw new Error(`sha256 mismatch for ${url.pathname}: expected ${expected}, got ${actual}`);
+  }
+}
+
+async function streamVerified(
+  url: URL,
+  name: string,
+  expected: string,
+  net: Net,
+  consume: NonNullable<FetchDumpOptions['consume']>,
+  signal?: AbortSignal,
+  onDownload?: FetchDumpOptions['onDownload'],
+): Promise<void> {
+  const hash = createHash('sha256');
+  const res = await request(url, net);
+  const meter = meterFor(res, name, onDownload);
+  const body = new PassThrough({ highWaterMark: 1 << 20 });
+  let first: { error: unknown } | undefined;
+  const consuming = consume(name, body).catch((error: unknown) => {
+    first ??= { error };
+    res.destroy();
+    body.destroy();
+    throw error;
+  });
+  const downloading = pipeline(res, hashing(hash, meter), body, signal ? { signal } : {}).catch(
+    (error: unknown) => {
+      first ??= { error };
+      throw error;
+    },
+  );
+  try {
+    await Promise.allSettled([downloading, consuming]);
+    if (first) throw first.error;
+    checkSum(url, hash, expected);
+    meter?.done();
+  } catch (err) {
+    meter?.stop();
+    throw err;
+  }
+}
+
 async function downloadVerified(
   url: URL,
   dest: string,
@@ -183,28 +254,10 @@ async function downloadVerified(
     throw err;
   }
   inFlightParts.add(part);
-  const length = Number(res.headers['content-length']);
-  const meter = onDownload?.(
-    basename(dest),
-    Number.isFinite(length) && length > 0 ? length : undefined,
-  );
+  const meter = meterFor(res, basename(dest), onDownload);
   try {
-    await pipeline(
-      res,
-      async function* (source: AsyncIterable<Buffer>) {
-        for await (const chunk of source) {
-          hash.update(chunk);
-          meter?.add(chunk.length);
-          yield chunk;
-        }
-      },
-      handle.createWriteStream(),
-      signal ? { signal } : {},
-    );
-    const actual = hash.digest('hex');
-    if (actual !== expected) {
-      throw new Error(`sha256 mismatch for ${url.pathname}: expected ${expected}, got ${actual}`);
-    }
+    await pipeline(res, hashing(hash, meter), handle.createWriteStream(), signal ? { signal } : {});
+    checkSum(url, hash, expected);
     await rename(part, dest);
     meter?.done();
   } catch (err) {
@@ -216,22 +269,35 @@ async function downloadVerified(
   }
 }
 
-export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
-  const base = (opts.baseUrl ?? DUMP_BASE_URL).replace(/\/+$/, '');
-  const net: Net = {
-    allowHttp: opts.allowHttpBase ?? false,
-    ca: opts.tlsCa,
-    idleMs: opts.idleTimeoutMs ?? DEFAULT_IDLE_MS,
+function netOf(opts: Omit<FetchDumpOptions, 'outDir'>): { base: string; net: Net } {
+  return {
+    base: (opts.baseUrl ?? DUMP_BASE_URL).replace(/\/+$/, ''),
+    net: {
+      allowHttp: opts.allowHttpBase ?? false,
+      ca: opts.tlsCa,
+      idleMs: opts.idleTimeoutMs ?? DEFAULT_IDLE_MS,
+    },
   };
+}
+
+/** The dump directory name, from opts.dump or the server's LATEST pointer. */
+export async function resolveDump(opts: Omit<FetchDumpOptions, 'outDir'>): Promise<string> {
+  const { base, net } = netOf(opts);
+  const dump =
+    opts.dump ?? (await fetchSmall(new URL(`${base}/LATEST`), net)).toString('utf8').trim();
+  if (!DUMP_NAME.test(dump)) throw new Error(`unexpected dump name ${JSON.stringify(dump)}`);
+  return dump;
+}
+
+export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
+  const { base, net } = netOf(opts);
   const archives = opts.archives ?? DEFAULT_ARCHIVES;
   for (const name of archives) {
     if (!ARCHIVE_NAME.test(name) || name.startsWith('.'))
       throw new Error(`bad archive name ${name}`);
   }
 
-  const dump =
-    opts.dump ?? (await fetchSmall(new URL(`${base}/LATEST`), net)).toString('utf8').trim();
-  if (!DUMP_NAME.test(dump)) throw new Error(`unexpected dump name ${JSON.stringify(dump)}`);
+  const dump = await resolveDump(opts);
   opts.onDump?.(dump);
   const dir = `${base}/${dump}`;
 
@@ -257,6 +323,18 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
       const want = expected.get(name)!;
       const dest = join(opts.outDir, name);
       opts.signal?.throwIfAborted();
+      if (opts.consume) {
+        await streamVerified(
+          new URL(`${dir}/${name}`),
+          name,
+          want,
+          net,
+          opts.consume,
+          opts.signal,
+          opts.onDownload,
+        );
+        continue;
+      }
       await downloadVerified(
         new URL(`${dir}/${name}`),
         dest,

@@ -6,6 +6,7 @@ import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 import { generateKey, readKey } from 'openpgp';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fetchDump, parseSums, verifySignature } from './fetch-dump.js';
@@ -180,6 +181,49 @@ describe('fetchDump', () => {
       const size = (await stat(path)).size;
       expect(counted[name]).toEqual({ total: size, bytes: size, done: true });
     }
+  });
+
+  it('hands each archive to the consumer and writes nothing to outDir', async () => {
+    const { run, outDir } = await setup();
+    const seen: Record<string, number> = {};
+    const result = await run({
+      consume: async (name, body: Readable) => {
+        let n = 0;
+        for await (const chunk of body) n += (chunk as Buffer).length;
+        seen[name] = n;
+      },
+    });
+    expect(seen).toEqual({ [CORE]: ARCHIVES[CORE]!.length, [DERIVED]: ARCHIVES[DERIVED]!.length });
+    expect(result.files).toEqual({});
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  it('fails a streamed archive whose checksum does not match, after the consumer ends', async () => {
+    const bad = Buffer.from(ARCHIVES[CORE]!);
+    bad[10] = (bad[10] ?? 0) ^ 0xff;
+    const { run } = await setup({ archives: { ...ARCHIVES, [CORE]: bad } });
+    let consumed = false;
+    await expect(
+      run({
+        consume: async (_name, body: Readable) => {
+          for await (const _chunk of body) void _chunk;
+          consumed = true;
+        },
+      }),
+    ).rejects.toThrow(/sha256 mismatch/);
+    expect(consumed).toBe(true);
+  });
+
+  it('stops the download when the consumer fails', async () => {
+    const { run, archiveRequests } = await setup();
+    await expect(
+      run({
+        consume: async () => {
+          throw new Error('consumer broke');
+        },
+      }),
+    ).rejects.toThrow(/consumer broke/);
+    expect(archiveRequests()).toEqual([`/${DUMP}/${CORE}`]);
   });
 
   it('fails and leaves no files when an archive byte is flipped', async () => {

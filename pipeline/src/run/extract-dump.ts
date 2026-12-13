@@ -1,7 +1,8 @@
-import { createReadStream } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Transform } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import tar from 'tar-stream';
 import unbzip2 from 'unbzip2-stream';
@@ -11,15 +12,19 @@ const TABLE_NAME = /^[a-z_]+$/;
 const MEMBER_DIR = 'mbdump';
 const FILE_MODE = 0o600;
 const READ_CHUNK = 1 << 20;
+const LBZIP2 = '/usr/bin/lbzip2';
 
 export interface ExtractDumpOptions {
-  archive: string;
+  /** Path of the .tar.bz2, or its bytes as they arrive. */
+  archive: string | Readable;
   outDir: string;
   /** Table names to extract from mbdump/; extraction fails if one is absent. */
   required: readonly string[];
   signal?: AbortSignal;
   /** Counts compressed bytes read from the archive. */
   progress?: ProgressMeter;
+  /** A bzip2-compatible decoder run as `<command> -dc`; lbzip2 when the image has it, else the JS decoder. */
+  decoder?: string | null;
 }
 
 function checkTables(names: readonly string[]): void {
@@ -37,8 +42,17 @@ function checkMemberPath(name: string): void {
   }
 }
 
+function counter(progress?: ProgressMeter): Transform {
+  return new Transform({
+    transform(chunk: Buffer, _enc, callback) {
+      progress?.add(chunk.length);
+      callback(null, chunk);
+    },
+  });
+}
+
 // Decodes through unbzip2-stream, which ignores backpressure on its own.
-function bunzip(progress?: ProgressMeter): Transform {
+function jsBunzip(): Transform {
   const decoder = unbzip2();
   return new Transform({
     construct(callback) {
@@ -47,7 +61,6 @@ function bunzip(progress?: ProgressMeter): Transform {
       callback();
     },
     transform(chunk: Buffer, _enc, callback) {
-      progress?.add(chunk.length);
       decoder.write(chunk);
       callback();
     },
@@ -56,6 +69,47 @@ function bunzip(progress?: ProgressMeter): Transform {
       decoder.end();
     },
   });
+}
+
+/** A native decoder on every core; output ends only after the process exits cleanly. */
+function nativeBunzip(command: string): Transform {
+  const child = spawn(command, ['-dc'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (c: string) => (stderr = (stderr + c).slice(-2000)));
+  const exited = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, sig) =>
+      code === 0
+        ? resolve()
+        : reject(new Error(`${command} exited with ${code ?? sig}: ${stderr.trim()}`)),
+    );
+  });
+  exited.catch(() => {});
+  child.stdin.on('error', () => {});
+  return new Transform({
+    construct(callback) {
+      child.stdout.on('data', (chunk: Buffer) => this.push(chunk));
+      exited.catch((err: unknown) => this.destroy(err as Error));
+      callback();
+    },
+    transform(chunk: Buffer, _enc, callback) {
+      if (child.stdin.write(chunk)) callback();
+      else child.stdin.once('drain', () => callback());
+    },
+    flush(callback) {
+      child.stdin.end();
+      exited.then(() => callback(), callback);
+    },
+    destroy(err, callback) {
+      if (child.exitCode === null) child.kill();
+      callback(err);
+    },
+  });
+}
+
+function bunzip(decoder: string | null | undefined): Transform {
+  const command = decoder === undefined ? (existsSync(LBZIP2) ? LBZIP2 : null) : decoder;
+  return command ? nativeBunzip(command) : jsBunzip();
 }
 
 async function ensureDir(path: string): Promise<void> {
@@ -103,12 +157,13 @@ export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
     }
   };
 
-  const reading = pipeline(
-    createReadStream(opts.archive, { highWaterMark: READ_CHUNK }),
-    bunzip(opts.progress),
-    extract,
-    { signal },
-  );
+  const source =
+    typeof opts.archive === 'string'
+      ? createReadStream(opts.archive, { highWaterMark: READ_CHUNK })
+      : opts.archive;
+  const reading = pipeline(source, counter(opts.progress), bunzip(opts.decoder), extract, {
+    signal,
+  });
   const consuming = consume().catch((err: unknown) => {
     stop.abort(err);
     throw err;
