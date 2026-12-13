@@ -79,11 +79,8 @@ locals {
           ]
         }
       }
-      paths = {
-        group = "$.detail.group", code = "$.detail.stopCode", reason = "$.detail.stoppedReason",
-        exit  = "$.detail.containers[0].exitCode", detail = "$.detail.containers[0].reason",
-      }
-      template = "\"randomify task stopped: <group> (<code>, exit <exit>). <reason>. <detail>\""
+      paths    = { group = "$.detail.group", code = "$.detail.stopCode", reason = "$.detail.stoppedReason" }
+      template = "\"randomify task stopped: <group> (<code>). <reason>\""
     }
 
     guardduty = {
