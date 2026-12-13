@@ -1,2 +1,4 @@
 500	url-gid-spotify	https://open.spotify.com/track/abc
 501	url-gid-apple	https://music.apple.com/us/album/xyz
+502	url-gid-spotify-noisrc	https://open.spotify.com/track/noisrc
+503	url-gid-apple-reissue	https://music.apple.com/us/album/reissue
