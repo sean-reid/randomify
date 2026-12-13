@@ -8,6 +8,7 @@ import {
   type HealthVerdict,
   type RunMetrics,
 } from '../resolvers/health.js';
+import { mapWithConcurrency } from './concurrency.js';
 
 /**
  * Permanent cache of resolved links, keyed by ISRC + platform. Async so it can
@@ -58,24 +59,6 @@ function toFingerprint(recording: NormalizedRecording): Fingerprint {
     album: recording.releaseTitle,
     durationMs: recording.durationMs,
   };
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-  signal?: AbortSignal,
-): Promise<R[]> {
-  const results: R[] = [];
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length && !signal?.aborted) {
-      const index = next++;
-      results[index] = await fn(items[index]!);
-    }
-  });
-  await Promise.all(workers);
-  return results.filter((_, i) => i in results);
 }
 
 function emptyMetrics(): RunMetrics {
