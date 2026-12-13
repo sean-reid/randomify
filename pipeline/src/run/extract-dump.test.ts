@@ -53,6 +53,20 @@ describe('extractDump', () => {
     expect((await stat(join(outDir, 'mbdump/recording'))).mode & 0o777).toBe(0o600);
   });
 
+  it('counts the compressed bytes it reads', async () => {
+    await write([{ name: 'mbdump/recording', data: '1\tabc\n' }]);
+    let bytes = 0;
+    let done = false;
+    await extractDump({
+      archive,
+      outDir,
+      required: ['recording'],
+      progress: { add: (n) => (bytes += n), done: () => (done = true), stop: () => {} },
+    });
+    expect(bytes).toBe((await stat(archive)).size);
+    expect(done).toBe(true);
+  });
+
   it('extracts members past large skipped ones and from concatenated bzip2 streams', async () => {
     const big = randomBytes(3_000_000).toString('hex');
     const first = await tarBytes([

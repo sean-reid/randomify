@@ -3,6 +3,6 @@ resource "aws_ecs_cluster" "jobs" {
 
   setting {
     name  = "containerInsights"
-    value = "disabled"
+    value = "enabled"
   }
 }

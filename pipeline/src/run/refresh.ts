@@ -1,8 +1,9 @@
-import { mkdir, rm } from 'node:fs/promises';
-import { isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { mkdir, rm, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { extractDump } from './extract-dump.js';
 import { fetchDump, type FetchDumpOptions } from './fetch-dump.js';
 import { withJobLock } from './job-lock.js';
+import { progressMeter, type ProgressMeter } from './progress.js';
 import {
   rebuildBacklog,
   type RefreshBacklogOptions,
@@ -91,6 +92,8 @@ export async function runRefresh(opts: RunRefreshOptions): Promise<RunRefreshRes
             ...(dump ? { dump } : {}),
             ...(signal ? { signal } : {}),
             ...(onDump ? { onDump } : {}),
+            onDownload: (name, total) =>
+              progressMeter({ label: `download ${name}`, ...(total ? { total } : {}) }),
           });
 
         const core = await fetchOne(CORE_ARCHIVE, opts.dump, (name) => console.log(`dump ${name}`));
@@ -121,9 +124,15 @@ async function extractAndDrop(
   required: readonly string[],
   signal: AbortSignal | undefined,
 ): Promise<void> {
+  let progress: ProgressMeter | undefined;
   try {
-    await extractDump({ archive, outDir, required, ...(signal ? { signal } : {}) });
+    progress = progressMeter({
+      label: `extract ${basename(archive)}`,
+      total: (await stat(archive)).size,
+    });
+    await extractDump({ archive, outDir, required, progress, ...(signal ? { signal } : {}) });
   } finally {
+    progress?.stop();
     await removeQuietly(archive);
   }
 }
