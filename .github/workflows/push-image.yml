@@ -20,7 +20,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      image: ${{ steps.push.outputs.image }}
+      image: ${{ steps.lookup.outputs.image || steps.push.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,12 +31,30 @@ jobs:
           role-to-assume: ${{ vars.AWS_PUSH_ROLE_ARN }}
           aws-region: us-west-2
 
+      - name: Look for an existing image
+        id: lookup
+        env:
+          REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
+        run: |
+          errors="$RUNNER_TEMP/describe-images.err"
+          if digest=$(aws ecr describe-images --repository-name "${REPOSITORY#*/}" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>"$errors"); then
+            echo "$GITHUB_SHA is already pushed as $digest"
+            echo "image=$REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+          elif grep -q ImageNotFoundException "$errors"; then
+            echo "$GITHUB_SHA is not pushed yet"
+          else
+            cat "$errors" >&2
+            exit 1
+          fi
+
       - name: Build
+        if: steps.lookup.outputs.image == ''
         env:
           REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
         run: docker build -f pipeline/Dockerfile -t "$REPOSITORY:$GITHUB_SHA" .
 
       - name: Push
+        if: steps.lookup.outputs.image == ''
         id: push
         env:
           REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
