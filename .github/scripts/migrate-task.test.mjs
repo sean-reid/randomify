@@ -191,8 +191,9 @@ const args = process.argv.slice(2);
 fs.appendFileSync(dir + '/calls.log', JSON.stringify(args) + '\\n');
 const input = args.find((arg) => arg.startsWith('file://'));
 if (input) fs.copyFileSync(input.slice(7), dir + '/registered.json');
-const key = args[0] + ' ' + args[1];
+let key = args[0] + ' ' + args[1];
 const queue = JSON.parse(fs.readFileSync(dir + '/responses.json', 'utf8'));
+if (key === 'ecs describe-tasks' && queue['after stop-task'] && fs.readFileSync(dir + '/calls.log', 'utf8').includes('"stop-task"')) key = 'after stop-task';
 const list = queue[key] || [];
 const next = list.length > 1 || !list[0]?.__repeat ? list.shift() : list[0];
 fs.writeFileSync(dir + '/responses.json', JSON.stringify(queue));
@@ -327,15 +328,20 @@ test('a transient describe-tasks failure is retried', { timeout: 60_000 }, async
 });
 
 test(
-  'describe-tasks failing every time ends in an annotated failure',
+  'describe-tasks failing every time stops the task and ends in an annotated failure',
   { timeout: 60_000 },
   async () => {
-    const { code, stdout, calls } = await runCli([
-      { __error: 'Connection reset by peer', __repeat: true },
-    ]);
+    const { code, stdout, calls } = await runCli(
+      [{ __error: 'Connection reset by peer', __repeat: true }],
+      {},
+      { STOP_WAIT_MS: '50' },
+    );
     assert.equal(code, 1);
     assert.match(stdout, /::error title=migrate::could not poll the task/);
-    assert.equal(calls.filter((c) => c[1] === 'describe-tasks').length, 4);
+    assert.ok(calls.filter((c) => c[1] === 'describe-tasks').length >= 4);
+    const stop = calls.find((c) => c[1] === 'stop-task');
+    assert.equal(stop[stop.indexOf('--task') + 1], taskArn);
+    assert.equal(stop[stop.indexOf('--cluster') + 1], 'randomify-jobs');
   },
 );
 
@@ -347,17 +353,61 @@ test('an unexpected aws failure is annotated, not a stack trace', { timeout: 60_
   assert.match(stdout, /::error title=migrate::/);
 });
 
-test('the deadline stops the task, prints the log and fails', { timeout: 60_000 }, async () => {
-  const { code, stdout, calls } = await runCli(
+test(
+  'the deadline stops the task, waits for STOPPED, prints the log and fails',
+  { timeout: 60_000 },
+  async () => {
+    const { code, stdout, calls } = await runCli(
+      [{ ...running, __repeat: true }],
+      { 'after stop-task': [stopped({ exitCode: 143 })] },
+      { DEADLINE_MS: '60' },
+    );
+    assert.equal(code, 1);
+    const stopIndex = calls.findIndex((c) => c[1] === 'stop-task');
+    const stop = calls[stopIndex];
+    assert.equal(stop[stop.indexOf('--task') + 1], taskArn);
+    assert.equal(stop[stop.indexOf('--cluster') + 1], 'randomify-jobs');
+    const lastDescribe = calls.map((c) => c[1]).lastIndexOf('describe-tasks');
+    const logIndex = calls.findIndex((c) => c[1] === 'get-log-events');
+    assert.ok(lastDescribe > stopIndex);
+    assert.ok(logIndex > lastDescribe);
+    assert.match(stdout, /schema is up to date/);
+    assert.match(stdout, /::error title=migrate::the task was still running/);
+  },
+);
+
+test('a failed stop-task is reported in the annotation', { timeout: 60_000 }, async () => {
+  const { code, stdout } = await runCli(
     [{ ...running, __repeat: true }],
-    {},
+    { 'ecs stop-task': [{ __error: 'AccessDenied' }] },
     { DEADLINE_MS: '60' },
   );
   assert.equal(code, 1);
-  const stop = calls.find((c) => c[1] === 'stop-task');
-  assert.ok(stop.includes(taskArn));
-  assert.match(stdout, /schema is up to date/);
-  assert.match(stdout, /::error title=migrate::the task was still running/);
+  assert.match(stdout, /::error title=migrate::.*stopping it failed/);
+});
+
+const missing = { tasks: [], failures: [{ arn: taskArn, reason: 'MISSING' }] };
+
+test('MISSING is pending for the first two polls and a failure after that', () => {
+  assert.equal(judge(missing, 0).outcome, 'pending');
+  assert.equal(judge(missing, 1).outcome, 'pending');
+  assert.equal(judge(missing, 2).outcome, 'fail');
+  assert.equal(
+    judge({ tasks: [], failures: [{ arn: taskArn, reason: 'ACCESS_DENIED' }] }, 0).outcome,
+    'fail',
+  );
+});
+
+test('the CLI rides out two MISSING polls', { timeout: 60_000 }, async () => {
+  const { code, calls } = await runCli([missing, missing, stopped({ exitCode: 0 })]);
+  assert.equal(code, 0);
+  assert.equal(calls.filter((c) => c[1] === 'describe-tasks').length, 3);
+});
+
+test('the CLI fails on a third MISSING poll', { timeout: 60_000 }, async () => {
+  const { code, stdout } = await runCli([missing, missing, missing]);
+  assert.equal(code, 1);
+  assert.match(stdout, /::error title=migrate::the task could not be described: MISSING/);
 });
 
 test('a task that fails to start fails the run', async () => {

@@ -15,6 +15,8 @@ const POLL_MS = Number(process.env.POLL_MS) || 15_000;
 const DEADLINE_MS = Number(process.env.DEADLINE_MS) || 3 * 60 * 60_000;
 const RETRY_MS = Number(process.env.RETRY_MS) || 5_000;
 const POLL_ATTEMPTS = 4;
+const STOP_WAIT_MS = Number(process.env.STOP_WAIT_MS) || 2 * 60_000;
+const MISSING_GRACE_POLLS = 2;
 
 const REGISTER_KEYS = [
   'family',
@@ -51,8 +53,10 @@ export function withImage(taskDefinition, image) {
   return input;
 }
 
-export function judge(response) {
+export function judge(response, poll = Infinity) {
   const failure = response.failures?.[0];
+  if (failure?.reason === 'MISSING' && poll < MISSING_GRACE_POLLS)
+    return { outcome: 'pending', message: 'the task is not visible yet' };
   if (failure)
     return { outcome: 'fail', message: `the task could not be described: ${failure.reason}` };
   const task = response.tasks?.[0];
@@ -178,42 +182,40 @@ export async function migrateEnvironment({
 
   const deadline = now() + DEADLINE_MS;
   let verdict;
-  for (;;) {
+  for (let poll = 0; ; poll++) {
+    let exhausted = false;
     try {
       verdict = judge(
         await withRetries(
           () => aws(['ecs', 'describe-tasks', '--cluster', cluster, '--tasks', taskArn]),
           sleep,
         ),
+        poll,
       );
     } catch (error) {
+      exhausted = true;
       verdict = {
         outcome: 'fail',
         message: `could not poll the task after ${POLL_ATTEMPTS} attempts: ${error.message}`,
       };
     }
-    if (verdict.outcome !== 'pending') break;
-    if (now() > deadline) {
+    const timedOut = verdict.outcome === 'pending' && now() > deadline;
+    if (timedOut) {
       verdict = {
         outcome: 'fail',
-        message: `the task was still running at the ${DEADLINE_MS / 60_000} minute deadline and was stopped`,
+        message: `the task was still running at the ${DEADLINE_MS / 60_000} minute deadline`,
       };
-      try {
-        await aws([
-          'ecs',
-          'stop-task',
-          '--cluster',
-          cluster,
-          '--task',
-          taskArn,
-          '--reason',
-          'migrate deadline',
-        ]);
-      } catch (error) {
-        verdict.message = `${verdict.message.replace(' and was stopped', '')}, and stopping it failed: ${error.message}`;
+    }
+    if (exhausted || timedOut) {
+      const failed = await stopTask(aws, cluster, taskArn);
+      if (failed) verdict.message += `, and stopping it failed: ${failed}`;
+      else {
+        verdict.message += ' and it was stopped';
+        await waitStopped({ aws, cluster, taskArn, sleep, now });
       }
       break;
     }
+    if (verdict.outcome !== 'pending') break;
     await sleep(POLL_MS);
   }
   try {
@@ -222,6 +224,35 @@ export async function migrateEnvironment({
     log(`could not read the task log: ${error.message}`);
   }
   return verdict;
+}
+
+async function stopTask(aws, cluster, taskArn) {
+  try {
+    await aws(['ecs', 'stop-task', '--cluster', cluster, '--task', taskArn, '--reason', 'migrate']);
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+async function waitStopped({ aws, cluster, taskArn, sleep, now }) {
+  const limit = now() + STOP_WAIT_MS;
+  while (now() < limit) {
+    try {
+      const response = await aws([
+        'ecs',
+        'describe-tasks',
+        '--cluster',
+        cluster,
+        '--tasks',
+        taskArn,
+      ]);
+      if (response.tasks?.[0]?.lastStatus === 'STOPPED') return;
+    } catch {
+      // the log is still worth reading
+    }
+    await sleep(POLL_MS);
+  }
 }
 
 async function withRetries(call, sleep) {
