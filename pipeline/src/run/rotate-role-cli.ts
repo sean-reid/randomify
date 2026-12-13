@@ -21,7 +21,8 @@ import {
 } from './rotate-role.js';
 
 const USAGE = `usage: rotate-neon-role <${ENVIRONMENTS.join('|')}> <${ROTATE_TARGETS.join('|')}> [--dry-run] [--env-file <path>] [--out <path>]
-  api needs --out, a new file the connection URL is written to (mode 600); the other targets write to SSM`;
+  api needs --out, a new file the connection URL is written to (mode 600); the other targets write to SSM
+  NEON_API_KEY and NEON_PROJECT_ID name a Neon API key and the project it can manage, since Neon sets the password`;
 
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], what: string): T {
   if (!allowed.includes(value as T)) {
@@ -80,16 +81,29 @@ await runCli(async () => {
   const target = pick(positional[1], ROTATE_TARGETS, 'target');
   const ownerUrl = readDatabaseUrl(envFile ?? defaultEnvFile(environment));
   const dryRun = args.includes('--dry-run');
+  const apiKey = process.env.NEON_API_KEY ?? '';
+  const projectId = process.env.NEON_PROJECT_ID ?? '';
+  if (!dryRun && (!apiKey || !projectId)) {
+    throw new ConfigError(`NEON_API_KEY and NEON_PROJECT_ID are required\n${USAGE}`);
+  }
+  const deps = (): ReturnType<typeof realDeps> =>
+    realDeps(ownerUrl, { apiKey, projectId }, process.env, 'aws', console.log);
 
   if (target === API_TARGET) {
     if (!out) throw new ConfigError(`api needs --out <path>\n${USAGE}`);
     const id = hyperdriveId(readWranglerToml(), environment);
-    const options = { environment, ownerUrl, out: resolve(out), log: console.log };
+    const options = {
+      environment,
+      ownerUrl,
+      out: resolve(out),
+      secrets: [apiKey],
+      log: console.log,
+    };
     if (dryRun) {
       console.log(['dry run, nothing will change:', ...describeApiDryRun(options)].join('\n'));
       return;
     }
-    await rotateApi(options, realDeps(ownerUrl));
+    await rotateApi(options, deps());
     console.log(
       ['', `done: api on ${environment}`, ...hyperdriveInstructions(id, options.out)].join('\n'),
     );
@@ -98,13 +112,13 @@ await runCli(async () => {
 
   if (out) throw new ConfigError(`--out applies to api only\n${USAGE}`);
   const job: RotateJob = target;
-  const options = { environment, job, ownerUrl, log: console.log };
+  const options = { environment, job, ownerUrl, secrets: [apiKey], log: console.log };
 
   if (dryRun) {
     console.log(['dry run, nothing will change:', ...describeDryRun(options)].join('\n'));
     return;
   }
   if (!process.env.AWS_PROFILE) throw new ConfigError('AWS_PROFILE must name the profile to use');
-  await rotate(options, realDeps(ownerUrl));
+  await rotate(options, deps());
   console.log(`done: ${job} on ${environment}`);
 });

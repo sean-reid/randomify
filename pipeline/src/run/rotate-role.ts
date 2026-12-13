@@ -1,10 +1,11 @@
-import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { directUrl } from './db.js';
 import { ConfigError } from './env.js';
 import { API_ROLE, MANAGED_ROLE_NAMES, type JobRole } from './job-roles.js';
+import { endpointId, resetRolePassword } from './neon-password.js';
 
 export const ENVIRONMENTS = ['dev', 'staging', 'production'] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
@@ -17,32 +18,12 @@ export const API_TARGET = 'api';
 export const ROTATE_TARGETS = [...ROTATE_JOBS, API_TARGET] as const;
 export type RotateTarget = (typeof ROTATE_TARGETS)[number];
 
-const SCRAM_ITERATIONS = 4096;
 const KMS_ALIAS = 'alias/randomify-jobs';
 const DEFAULT_REGION = 'us-west-2';
-const VERIFIER_SHAPE = /^SCRAM-SHA-256\$\d+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
-
-const hmac = (key: Buffer, data: string): Buffer => createHmac('sha256', key).update(data).digest();
 
 /** A fresh 32-byte password, URL-safe so it needs no escaping in a connection string. */
 export function generatePassword(): string {
   return randomBytes(32).toString('base64url');
-}
-
-/**
- * The SCRAM-SHA-256 verifier Postgres stores for a password, so the server
- * never sees the plaintext. The password must be ASCII, which SASLprep leaves unchanged.
- */
-export function scramVerifier(
-  password: string,
-  salt: Buffer = randomBytes(16),
-  iterations: number = SCRAM_ITERATIONS,
-): string {
-  if (!/^[\x21-\x7e]+$/.test(password)) throw new Error('password must be printable ASCII');
-  const salted = pbkdf2Sync(password, salt, iterations, 32, 'sha256');
-  const storedKey = createHash('sha256').update(hmac(salted, 'Client Key')).digest();
-  const serverKey = hmac(salted, 'Server Key');
-  return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`;
 }
 
 /** The job's connection string: the direct host, its own role, and a verified TLS channel. */
@@ -80,8 +61,8 @@ export function readDatabaseUrl(envFile: string): string {
 }
 
 export interface RotateDeps {
-  /** Run ALTER ROLE through the owner connection. */
-  setRolePassword(role: string, verifier: string): Promise<void>;
+  /** Have Neon set a new password for the role and return it once it applies. */
+  resetPassword(role: string): Promise<string>;
   /** Store the job's connection string as a SecureString. */
   putParameter(name: string, value: string): Promise<void>;
   /** Open the job's own connection and return the role the server reports. */
@@ -92,6 +73,8 @@ export interface RotateOptions {
   environment: Environment;
   job: RotateJob;
   ownerUrl: string;
+  /** Kept out of error messages, such as the Neon API key. */
+  secrets?: readonly string[];
   log?: (message: string) => void;
 }
 
@@ -104,30 +87,31 @@ function scrub(text: string, secrets: readonly string[]): string {
 
 /**
  * Give a job role a new random password and publish its connection string.
- * Order: ALTER ROLE with a locally computed verifier, then the SSM write, then
- * a login check. The plaintext lives only in this process and in the SSM value.
+ * Order: the Neon API reset, then the SSM write, then a login check. The
+ * plaintext lives only in Neon, this process and the SSM value.
  */
 export async function rotate(options: RotateOptions, deps: RotateDeps): Promise<void> {
   const { environment, job } = options;
   const log = options.log ?? (() => {});
   const role = roleFor(job);
   const name = parameterName(environment, job);
-  const password = generatePassword();
-  const url = jobDatabaseUrl(options.ownerUrl, role, password);
-  const secrets = [password, url, options.ownerUrl];
+  const secrets = [options.ownerUrl, ...(options.secrets ?? [])];
   const fail = (message: string, error: unknown): never => {
     const reason = scrub(error instanceof Error ? error.message : String(error), secrets);
     throw new RotateError(`${message}\n  cause: ${reason}`);
   };
 
+  let password: string;
   try {
-    await deps.setRolePassword(role, scramVerifier(password));
+    password = await deps.resetPassword(role);
   } catch (error) {
     return fail(
-      `${role} on ${environment}: could not set the password. Nothing changed: the role keeps its old password and ${name} is untouched. If the role does not exist, run migrate first.`,
+      `${role} on ${environment}: could not set the password. The role keeps its old password and ${name} is untouched. If the role does not exist, run migrate first.`,
       error,
     );
   }
+  const url = jobDatabaseUrl(options.ownerUrl, role, password);
+  secrets.push(password, url);
   log(`${role}: password set in the database`);
 
   try {
@@ -157,31 +141,31 @@ export interface RotateApiOptions {
   ownerUrl: string;
   /** Where the new connection URL is written, mode 600. Must not exist. */
   out: string;
+  /** Kept out of error messages, such as the Neon API key. */
+  secrets?: readonly string[];
   log?: (message: string) => void;
 }
 
 /**
  * Give the API role a new random password and write its connection string to a
- * new owner-only file. The file is created first so a path that cannot be
- * written fails before the password changes, and is removed again when the
+ * new owner-only file. The file is created empty first so a path that cannot
+ * be written fails before the password changes, and is removed again when the
  * password cannot be set. The plaintext reaches the terminal nowhere.
  */
 export async function rotateApi(
   options: RotateApiOptions,
-  deps: Pick<RotateDeps, 'setRolePassword' | 'checkLogin'>,
+  deps: Pick<RotateDeps, 'resetPassword' | 'checkLogin'>,
 ): Promise<void> {
   const { environment, out } = options;
   const log = options.log ?? (() => {});
-  const password = generatePassword();
-  const url = jobDatabaseUrl(options.ownerUrl, API_ROLE, password);
-  const secrets = [password, url, options.ownerUrl];
+  const secrets = [options.ownerUrl, ...(options.secrets ?? [])];
   const fail = (message: string, error: unknown): never => {
     const reason = scrub(error instanceof Error ? error.message : String(error), secrets);
     throw new RotateError(`${message}\n  cause: ${reason}`);
   };
 
   try {
-    writeFileSync(out, `${url}\n`, { flag: 'wx', mode: 0o600 });
+    writeFileSync(out, '', { flag: 'wx', mode: 0o600 });
   } catch (error) {
     return fail(
       `${API_ROLE} on ${environment}: could not create ${out}. Nothing changed: the role keeps its old password. The file must not already exist.`,
@@ -190,15 +174,19 @@ export async function rotateApi(
   }
   log(`${out}: created with mode 600`);
 
+  let password: string;
   try {
-    await deps.setRolePassword(API_ROLE, scramVerifier(password));
+    password = await deps.resetPassword(API_ROLE);
   } catch (error) {
     unlinkSync(out);
     return fail(
-      `${API_ROLE} on ${environment}: could not set the password. Nothing changed and ${out} was removed. If the role does not exist, run migrate first.`,
+      `${API_ROLE} on ${environment}: could not set the password. The role keeps its old password and ${out} was removed. If the role does not exist, run migrate first.`,
       error,
     );
   }
+  const url = jobDatabaseUrl(options.ownerUrl, API_ROLE, password);
+  secrets.push(password, url);
+  writeFileSync(out, `${url}\n`, { mode: 0o600 });
   log(`${API_ROLE}: password set in the database`);
 
   try {
@@ -246,15 +234,25 @@ export function hyperdriveInstructions(id: string, out: string): string[] {
   ];
 }
 
+function resetStep(role: string, ownerUrl: string): string {
+  return `ask the Neon API to reset ${role}'s password on endpoint ${endpointId(ownerUrl)} and wait for it to apply`;
+}
+
+function throwawayNote(role: string): string[] {
+  return [
+    `   (if ${role} has no password yet, a random throwaway is set first with ALTER ROLE, since Neon resets only an existing one)`,
+  ];
+}
+
 export function describeApiDryRun(options: RotateApiOptions): string[] {
   const target = new URL(directUrl(options.ownerUrl));
   return [
     `environment: ${options.environment}`,
     `role: ${API_ROLE}`,
     `database: ${target.host}${target.pathname}`,
-    '1. generate a 32-byte random password and compute its SCRAM-SHA-256 verifier locally',
-    `2. create ${options.out} with mode 600 holding the connection URL, failing if it exists`,
-    `3. connect as the owner and run ALTER ROLE ${API_ROLE} PASSWORD '<verifier>'`,
+    `1. create ${options.out} with mode 600, failing if it exists`,
+    `2. ${resetStep(API_ROLE, options.ownerUrl)}, then write the connection URL to ${options.out}`,
+    ...throwawayNote(API_ROLE),
     `4. connect as ${API_ROLE} with sslmode=verify-full and channel_binding=require to confirm the login`,
     '5. print the wrangler command that points Hyperdrive at the role',
   ];
@@ -267,31 +265,56 @@ export function describeDryRun(options: RotateOptions): string[] {
     `environment: ${options.environment}`,
     `role: ${role}`,
     `database: ${target.host}${target.pathname}`,
-    '1. generate a 32-byte random password and compute its SCRAM-SHA-256 verifier locally',
-    `2. connect as the owner and run ALTER ROLE ${role} PASSWORD '<verifier>'`,
+    `1. ${resetStep(role, options.ownerUrl)}`,
+    ...throwawayNote(role),
     `3. put SSM parameter ${parameterName(options.environment, options.job)} (SecureString, key ${KMS_ALIAS}, value on stdin)`,
     `4. connect as ${role} with sslmode=verify-full and channel_binding=require to confirm the login`,
   ];
 }
 
+/** ALTER ROLE through the owner connection, for the throwaway a role without a password needs. */
+export async function setSqlPassword(
+  ownerUrl: string,
+  role: string,
+  password: string | null,
+): Promise<void> {
+  if (!MANAGED_ROLE_NAMES.includes(role as JobRole)) throw new Error(`unknown role ${role}`);
+  if (password !== null && !/^[A-Za-z0-9_-]+$/.test(password))
+    throw new Error('malformed password');
+  const client = new Client({ connectionString: directUrl(ownerUrl) });
+  await client.connect();
+  try {
+    await client.query(
+      `ALTER ROLE ${role} PASSWORD ${password === null ? 'NULL' : `'${password}'`}`,
+    );
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 export function realDeps(
   ownerUrl: string,
+  neon: { apiKey: string; projectId: string },
   env: NodeJS.ProcessEnv = process.env,
   command = 'aws',
+  log: (message: string) => void = () => {},
 ): RotateDeps {
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || DEFAULT_REGION;
   return {
-    async setRolePassword(role, verifier) {
-      if (!MANAGED_ROLE_NAMES.includes(role as JobRole)) throw new Error(`unknown role ${role}`);
-      if (!VERIFIER_SHAPE.test(verifier)) throw new Error('malformed verifier');
-      const client = new Client({ connectionString: directUrl(ownerUrl) });
-      await client.connect();
-      try {
-        await client.query(`ALTER ROLE ${role} PASSWORD '${verifier}'`);
-      } finally {
-        await client.end().catch(() => {});
-      }
-    },
+    resetPassword: (role) =>
+      resetRolePassword(
+        {
+          fetch,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          setSqlPassword: (r, password) => setSqlPassword(ownerUrl, r, password),
+          throwaway: generatePassword,
+          log,
+        },
+        neon.apiKey,
+        neon.projectId,
+        endpointId(ownerUrl),
+        role,
+      ),
     putParameter(name, value) {
       return new Promise((resolve, reject) => {
         const child = spawn(

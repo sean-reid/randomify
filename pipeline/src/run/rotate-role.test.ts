@@ -15,23 +15,23 @@ import {
   readDatabaseUrl,
   realDeps,
   rotate,
-  scramVerifier,
   type RotateDeps,
 } from './rotate-role.js';
 
+const NEW_PASSWORD = 'NeonGenerated123';
+const NEON = { apiKey: 'key', projectId: 'prj-1' };
 const OWNER =
   'postgres://owner:owner-secret@ep-cool-123-pooler.us-west-2.aws.neon.tech/neondb?sslmode=require';
 
 function fakeDeps(
   overrides: Partial<RotateDeps> = {},
-): RotateDeps & { calls: string[]; url?: string; verifier?: string } {
+): RotateDeps & { calls: string[]; url?: string } {
   const calls: string[] = [];
-  const deps: RotateDeps & { calls: string[]; url?: string; verifier?: string } = {
+  const deps: RotateDeps & { calls: string[]; url?: string } = {
     calls,
-    setRolePassword: (_role, verifier) => {
-      calls.push('alter');
-      deps.verifier = verifier;
-      return Promise.resolve();
+    resetPassword: () => {
+      calls.push('reset');
+      return Promise.resolve(NEW_PASSWORD);
     },
     putParameter: (_name, value) => {
       calls.push('put');
@@ -48,23 +48,6 @@ function fakeDeps(
 }
 
 const options = { environment: 'staging', job: 'weights', ownerUrl: OWNER } as const;
-
-describe('scramVerifier', () => {
-  it('has the shape Postgres stores and is deterministic for a salt', () => {
-    const salt = Buffer.from('0123456789abcdef');
-    const verifier = scramVerifier('secret', salt);
-    expect(verifier).toMatch(
-      /^SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/,
-    );
-    expect(scramVerifier('secret', salt)).toBe(verifier);
-    expect(scramVerifier('secret')).not.toBe(verifier);
-    expect(verifier).not.toContain('secret');
-  });
-
-  it('refuses a password it cannot encode as SASLprep leaves it', () => {
-    expect(() => scramVerifier('pass word')).toThrow(/printable ASCII/);
-  });
-});
 
 describe('jobDatabaseUrl', () => {
   it('points at the direct host as the job role with a verified channel', () => {
@@ -97,28 +80,21 @@ describe('rotate', () => {
   it('sets the password, writes the parameter, then checks the login', async () => {
     const deps = fakeDeps();
     await rotate(options, deps);
-    expect(deps.calls).toEqual(['alter', 'put', 'login']);
+    expect(deps.calls).toEqual(['reset', 'put', 'login']);
     expect(new URL(deps.url!).username).toBe('job_weights');
+    expect(new URL(deps.url!).password).toBe(NEW_PASSWORD);
   });
 
-  it('stores a password that matches the verifier it sent', async () => {
-    const deps = fakeDeps();
-    await rotate(options, deps);
-    const password = decodeURIComponent(new URL(deps.url!).password);
-    const [, params] = deps.verifier!.split('$');
-    const [iterations, salt] = params!.split(':');
-    expect(scramVerifier(password, Buffer.from(salt!, 'base64'), Number(iterations))).toBe(
-      deps.verifier,
-    );
-  });
-
-  it('writes nothing when the ALTER ROLE fails', async () => {
+  it('writes nothing when the reset fails, and keeps the API key out of the message', async () => {
     const deps = fakeDeps({
-      setRolePassword: () => Promise.reject(new Error('role "job_weights" does not exist')),
+      resetPassword: () => Promise.reject(new Error('Neon API refused key neon-key-secret')),
     });
-    const error = await rotate(options, deps).catch((e: unknown) => e);
+    const error = await rotate({ ...options, secrets: ['neon-key-secret'] }, deps).catch(
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(RotateError);
-    expect((error as Error).message).toContain('Nothing changed');
+    expect((error as Error).message).toContain('keeps its old password');
+    expect((error as Error).message).not.toContain('neon-key-secret');
     expect((error as Error).message).toContain('run migrate first');
     expect(deps.calls).toEqual([]);
   });
@@ -139,7 +115,7 @@ describe('rotate', () => {
     expect(error.message).toContain('Run the same command again');
     expect(error.message).not.toContain(secretUrl);
     expect(error.message).not.toContain(new URL(secretUrl).password);
-    expect(deps.calls).toEqual(['alter']);
+    expect(deps.calls).toEqual(['reset']);
   });
 
   it('reports a failed login check as written but unverified', async () => {
@@ -158,7 +134,7 @@ describe('putParameter', () => {
     writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\ncat > "${dir}/stdin"\n`);
     chmodSync(script, 0o755);
     const value = 'postgres://job_weights:s3cr3t@host/db';
-    await realDeps(OWNER, { AWS_REGION: 'us-west-2' }, script).putParameter(
+    await realDeps(OWNER, NEON, { AWS_REGION: 'us-west-2' }, script).putParameter(
       parameterName('dev', 'weights'),
       value,
     );
@@ -187,7 +163,7 @@ describe('putParameter', () => {
     const script = join(dir, 'aws');
     writeFileSync(script, '#!/bin/sh\ncat > /dev/null\necho "ExpiredToken" >&2\nexit 254\n');
     chmodSync(script, 0o755);
-    await expect(realDeps(OWNER, {}, script).putParameter('/x', 'v')).rejects.toThrow(
+    await expect(realDeps(OWNER, NEON, {}, script).putParameter('/x', 'v')).rejects.toThrow(
       /aws exited 254: ExpiredToken/,
     );
   });
@@ -198,6 +174,7 @@ describe('describeDryRun', () => {
     const text = describeDryRun(options).join('\n');
     expect(text).toContain('/randomify/staging/weights/database-url');
     expect(text).toContain('job_weights');
+    expect(text).toContain('endpoint ep-cool-123 ');
     expect(text).not.toContain('owner-secret');
     expect(text).not.toContain('owner:');
   });
@@ -206,14 +183,14 @@ describe('describeDryRun', () => {
 describe('rotateApi', () => {
   const scratch = (): string => join(mkdtempSync(join(tmpdir(), 'rotate-api-')), 'api.url');
   const apiDeps = (
-    overrides: Partial<Pick<RotateDeps, 'setRolePassword' | 'checkLogin'>> = {},
-  ): Pick<RotateDeps, 'setRolePassword' | 'checkLogin'> & { verifiers: string[] } => {
-    const verifiers: string[] = [];
+    overrides: Partial<Pick<RotateDeps, 'resetPassword' | 'checkLogin'>> = {},
+  ): Pick<RotateDeps, 'resetPassword' | 'checkLogin'> & { resets: string[] } => {
+    const resets: string[] = [];
     return {
-      verifiers,
-      setRolePassword: (_role, verifier) => {
-        verifiers.push(verifier);
-        return Promise.resolve();
+      resets,
+      resetPassword: (role) => {
+        resets.push(role);
+        return Promise.resolve(NEW_PASSWORD);
       },
       checkLogin: () => Promise.resolve('api_reader'),
       ...overrides,
@@ -232,9 +209,9 @@ describe('rotateApi', () => {
     expect(statSync(out).mode & 0o777).toBe(0o600);
     expect(url.username).toBe('api_reader');
     expect(url.host).toBe('ep-cool-123.us-west-2.aws.neon.tech');
-    const password = url.password;
-    expect(deps.verifiers[0]).toBe(scramVerifier(password, saltOf(deps.verifiers[0]!)));
-    expect(logs.join('\n')).not.toContain(password);
+    expect(url.password).toBe(NEW_PASSWORD);
+    expect(deps.resets).toEqual(['api_reader']);
+    expect(logs.join('\n')).not.toContain(NEW_PASSWORD);
     expect(logs.join('\n')).not.toContain('owner-secret');
   });
 
@@ -245,14 +222,14 @@ describe('rotateApi', () => {
     await expect(rotateApi({ environment: 'staging', ownerUrl: OWNER, out }, deps)).rejects.toThrow(
       /could not create .*Nothing changed/s,
     );
-    expect(deps.verifiers).toEqual([]);
+    expect(deps.resets).toEqual([]);
     expect(readFileSync(out, 'utf8')).toBe('keep me\n');
   });
 
   it('removes the file when the password cannot be set', async () => {
     const out = scratch();
     const deps = apiDeps({
-      setRolePassword: () => Promise.reject(new Error('role does not exist')),
+      resetPassword: () => Promise.reject(new Error('role does not exist')),
     });
     await expect(rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps)).rejects.toThrow(
       /could not set the password.*role does not exist/s,
@@ -284,10 +261,6 @@ describe('rotateApi', () => {
     expect(text).not.toContain('owner-secret');
   });
 });
-
-function saltOf(verifier: string): Buffer {
-  return Buffer.from(verifier.split('$')[1]!.split(':')[1]!, 'base64');
-}
 
 describe('hyperdriveId', () => {
   const toml = readFileSync(new URL('../../../apps/api/wrangler.toml', import.meta.url), 'utf8');
