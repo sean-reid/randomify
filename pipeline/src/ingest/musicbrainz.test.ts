@@ -11,7 +11,7 @@ const DUMP_DIR = fileURLToPath(new URL('../../fixtures/mbdump', import.meta.url)
 describe('openDuckDb', () => {
   it('spills to the directory it is given', async () => {
     const spill = join(mkdtempSync(join(tmpdir(), 'duckdb-spill-')), 'tmp');
-    const instance = await openDuckDb(spill);
+    const instance = await openDuckDb({ tempDirectory: spill });
     const connection = await instance.connect();
     const setting = await connection.runAndReadAll("SELECT current_setting('temp_directory') AS d");
     expect(setting.getRowObjects()[0]!.d).toBe(spill);
@@ -26,9 +26,9 @@ describe('openDuckDb', () => {
     rmSync(join(spill, '..'), { recursive: true, force: true });
   });
 
-  it('takes half of a container memory limit and the DuckDB default without one', async () => {
-    const limitOf = async (bytes: number): Promise<string> => {
-      const instance = await openDuckDb(undefined, bytes);
+  it('sets the memory limit it is given and keeps the default without one', async () => {
+    const limitOf = async (memoryLimit?: string): Promise<string> => {
+      const instance = await openDuckDb({ memoryLimit });
       const connection = await instance.connect();
       const read = await connection.runAndReadAll("SELECT current_setting('memory_limit') AS m");
       const value = String(read.getRowObjects()[0]!.m);
@@ -45,9 +45,8 @@ describe('openDuckDb', () => {
     );
     refConnection.closeSync();
     reference.closeSync();
-    expect(await limitOf(2 * 1024 ** 3)).toBe(expected);
-    expect(await limitOf(0)).not.toBe(expected);
-    expect(await limitOf(Number.MAX_SAFE_INTEGER)).toBe(await limitOf(0));
+    expect(await limitOf('1024MB')).toBe(expected);
+    expect(await limitOf()).not.toBe(expected);
   });
 });
 

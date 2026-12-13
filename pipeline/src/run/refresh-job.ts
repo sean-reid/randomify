@@ -1,11 +1,11 @@
-import { optionalIntEnv, requireEnv, type Env } from './env.js';
+import { ConfigError, optionalIntEnv, requireEnv, type Env } from './env.js';
 import type { JobResult, JobRuntime } from './job-types.js';
 import { runRefresh, type RunRefreshOptions } from './refresh.js';
 import { dumpCache, s3Store } from './table-cache.js';
 
 export type RefreshJobConfig = Pick<
   RunRefreshOptions,
-  'databaseUrl' | 'scratchDir' | 'candidateLimit' | 'dump'
+  'databaseUrl' | 'scratchDir' | 'candidateLimit' | 'dump' | 'memoryLimit'
 > & {
   /** S3 bucket holding extracted tables between runs; no cache when unset. */
   cacheBucket?: string | undefined;
@@ -14,7 +14,10 @@ export type RefreshJobConfig = Pick<
 /** Working directory under the task's scratch volume; the mount point itself cannot be removed. */
 export const DEFAULT_SCRATCH_DIR = '/scratch/refresh';
 
-/** DATABASE_URL, SCRATCH_DIR, MB_CANDIDATE_LIMIT, MB_DUMP and DUMP_CACHE_BUCKET (all but the first optional). */
+/**
+ * DATABASE_URL, SCRATCH_DIR, MB_CANDIDATE_LIMIT, MB_DUMP, DUCKDB_MEMORY_LIMIT
+ * and DUMP_CACHE_BUCKET (all but the first optional).
+ */
 export function refreshConfig(env: Env): RefreshJobConfig {
   return {
     databaseUrl: requireEnv(env, 'DATABASE_URL'),
@@ -22,7 +25,17 @@ export function refreshConfig(env: Env): RefreshJobConfig {
     candidateLimit: optionalIntEnv(env, 'MB_CANDIDATE_LIMIT'),
     dump: env.MB_DUMP || undefined,
     cacheBucket: env.DUMP_CACHE_BUCKET || undefined,
+    memoryLimit: memoryLimitEnv(env),
   };
+}
+
+function memoryLimitEnv(env: Env): string | undefined {
+  const raw = env.DUCKDB_MEMORY_LIMIT;
+  if (!raw) return undefined;
+  if (!/^[1-9]\d*(MB|GB)$/.test(raw)) {
+    throw new ConfigError(`invalid DUCKDB_MEMORY_LIMIT: ${JSON.stringify(raw)} (want e.g. 3276MB)`);
+  }
+  return raw;
 }
 
 /** Download, verify and extract the latest dump, then rebuild the backlog from it. */

@@ -61,7 +61,11 @@ resource "aws_ecs_task_definition" "job" {
       for name, value in merge(
         each.value.env,
         { MAX_RUNTIME_SECONDS = tostring(each.value.cap_seconds) },
-        each.value.scratch ? { DUMP_CACHE_BUCKET = aws_s3_bucket.dump_cache.id, AWS_REGION = local.region } : {},
+        each.value.scratch ? {
+          DUMP_CACHE_BUCKET   = aws_s3_bucket.dump_cache.id
+          AWS_REGION          = local.region
+          DUCKDB_MEMORY_LIMIT = "${floor(each.value.memory * 0.4)}MB"
+        } : {},
       ) :
       { name = name, value = value }
     ]

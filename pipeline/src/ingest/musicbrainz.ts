@@ -1,6 +1,5 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
-import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedRecording } from './ingest.js';
 
@@ -188,30 +187,29 @@ function parseLinks(value: unknown): Record<string, string> {
   return out;
 }
 
-/**
- * An in-memory DuckDB that spills to tempDirectory, since its default `.tmp`
- * sits in the working directory. Under a container memory limit it takes half,
- * leaving the rest to the Node heap that receives its rows.
- */
-export function openDuckDb(
-  tempDirectory?: string,
-  containerBytes: number = process.constrainedMemory?.() ?? 0,
-): Promise<DuckDBInstance> {
+export interface DuckDbOptions {
+  /** Spill directory; DuckDB's default `.tmp` sits in the working directory. */
+  tempDirectory?: string | undefined;
+  /**
+   * DuckDB size string such as 3276MB. Fargate shows the process the host's
+   * memory rather than the task's, so the default of 80% overshoots the task.
+   */
+  memoryLimit?: string | undefined;
+}
+
+export function openDuckDb(opts: DuckDbOptions = {}): Promise<DuckDBInstance> {
   const config: Record<string, string> = {};
-  if (tempDirectory) config.temp_directory = tempDirectory;
-  // Without a limit Node reports 0 or a huge sentinel; only a value under physical memory is one.
-  if (containerBytes > 0 && containerBytes < totalmem()) {
-    config.memory_limit = `${Math.max(1, Math.floor(containerBytes / 2 / 2 ** 20))}MB`;
-  }
+  if (opts.tempDirectory) config.temp_directory = opts.tempDirectory;
+  if (opts.memoryLimit) config.memory_limit = opts.memoryLimit;
   return DuckDBInstance.create(':memory:', config);
 }
 
 export async function extractMusicBrainz(
   dumpDir: string,
   limit?: number,
-  opts: { tempDirectory?: string } = {},
+  opts: DuckDbOptions = {},
 ): Promise<NormalizedRecording[]> {
-  const instance = await openDuckDb(opts.tempDirectory);
+  const instance = await openDuckDb(opts);
   const connection = await instance.connect();
   try {
     return await extractRows(connection, dumpDir, limit);
