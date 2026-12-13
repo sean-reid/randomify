@@ -52,6 +52,11 @@ jobs:
           owner=$(docker run --rm randomify-pipeline:ci -e "console.log(require('fs').statSync('/scratch').uid)")
           test "$owner" = 65532
 
+      - name: Smoke test, native bzip2 decoder
+        run: |
+          out=$(printf 'mbdump\n' | bzip2 | docker run --rm -i --entrypoint /usr/bin/lbzip2 randomify-pipeline:ci -dc)
+          test "$out" = mbdump
+
       - name: Smoke test, job without a database
         run: |
           code=0

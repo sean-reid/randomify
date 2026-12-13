@@ -12,6 +12,7 @@ resource "aws_ecs_task_definition" "job" {
   cpu                      = each.value.cpu
   memory                   = each.value.memory
   execution_role_arn       = aws_iam_role.execution[each.key].arn
+  task_role_arn            = each.value.scratch ? aws_iam_role.task[each.key].arn : null
 
   runtime_platform {
     cpu_architecture        = "ARM64"
@@ -57,7 +58,11 @@ resource "aws_ecs_task_definition" "job" {
     )
 
     environment = [
-      for name, value in merge(each.value.env, { MAX_RUNTIME_SECONDS = tostring(each.value.cap_seconds) }) :
+      for name, value in merge(
+        each.value.env,
+        { MAX_RUNTIME_SECONDS = tostring(each.value.cap_seconds) },
+        each.value.scratch ? { DUMP_CACHE_BUCKET = aws_s3_bucket.dump_cache.id, AWS_REGION = local.region } : {},
+      ) :
       { name = name, value = value }
     ]
 

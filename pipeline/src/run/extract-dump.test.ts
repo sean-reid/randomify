@@ -1,10 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
-import { extractDump } from './extract-dump.js';
+import { extractDump, nativeBunzip } from './extract-dump.js';
 
 let work: string;
 let archive: string;
@@ -210,3 +212,89 @@ describe('extractDump', () => {
     expect(await leftovers()).toEqual([]);
   });
 });
+
+describe('extractDump decoders', () => {
+  const members: Member[] = [
+    { name: 'mbdump/recording', data: '1\tabc\n'.repeat(5000) },
+    { name: 'mbdump/work', data: 'skip\n' },
+  ];
+
+  it('extracts from a stream through a native bzip2 decoder', async () => {
+    const bytes = bzip2(await tarBytes(members));
+    await extractDump({
+      archive: Readable.from([bytes.subarray(0, 100), bytes.subarray(100)]),
+      outDir,
+      required: ['recording'],
+      decoder: 'bzip2',
+    });
+    expect(await readFile(join(outDir, 'mbdump/recording'), 'utf8')).toBe('1\tabc\n'.repeat(5000));
+  });
+
+  it('fails and leaves nothing when the native decoder rejects the bytes', async () => {
+    await writeFile(archive, randomBytes(4096));
+    await expect(
+      extractDump({ archive, outDir, required: ['recording'], decoder: 'bzip2' }),
+    ).rejects.toThrow(/bzip2 exited with/);
+    expect(await leftovers()).toEqual([]);
+  });
+
+  it('fails when the native decoder cannot start', async () => {
+    await write(members);
+    await expect(
+      extractDump({
+        archive,
+        outDir,
+        required: ['recording'],
+        decoder: join(work, 'no-such-decoder'),
+      }),
+    ).rejects.toThrow(/ENOENT/);
+    expect(await leftovers()).toEqual([]);
+  });
+});
+
+describe('nativeBunzip', () => {
+  it('stops reading from the decoder while its output is not consumed', async () => {
+    const decoder = nativeBunzip('bzip2');
+    decoder.end(bzip2(Buffer.alloc(64 * 1024 * 1024)));
+    await new Promise((r) => setTimeout(r, 500));
+    expect(decoder.readableLength).toBeLessThan(2 * 1024 * 1024);
+    let total = 0;
+    for await (const chunk of decoder) total += (chunk as Buffer).length;
+    expect(total).toBe(64 * 1024 * 1024);
+  });
+
+  it('stops the decoder when extraction is aborted mid-stream', async () => {
+    const stop = new AbortController();
+    const endless = new Readable({ read() {} });
+    endless.push(bzip2(Buffer.alloc(1024)).subarray(0, 20));
+    setTimeout(() => stop.abort(), 100);
+    await expect(
+      extractDump({
+        archive: endless,
+        outDir,
+        required: ['recording'],
+        decoder: 'bzip2',
+        signal: stop.signal,
+      }),
+    ).rejects.toThrow(/abort/i);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(childDecoders()).toEqual([]);
+  });
+
+  it('reports a failed decode even when its output is read late', async () => {
+    const decoder = nativeBunzip('bzip2');
+    decoder.on('error', () => {});
+    decoder.end(randomBytes(4096));
+    await new Promise((r) => setTimeout(r, 300));
+    await expect(
+      (async () => {
+        for await (const chunk of decoder) void chunk;
+      })(),
+    ).rejects.toThrow(/bzip2 exited with/);
+  });
+});
+
+function childDecoders(): string[] {
+  const out = spawnSync('pgrep', ['-P', String(process.pid), '-x', 'bzip2'], { encoding: 'utf8' });
+  return out.stdout.split('\n').filter(Boolean);
+}

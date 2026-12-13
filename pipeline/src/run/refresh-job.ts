@@ -1,22 +1,27 @@
 import { optionalIntEnv, requireEnv, type Env } from './env.js';
 import type { JobResult, JobRuntime } from './job-types.js';
 import { runRefresh, type RunRefreshOptions } from './refresh.js';
+import { dumpCache, s3Store } from './table-cache.js';
 
 export type RefreshJobConfig = Pick<
   RunRefreshOptions,
   'databaseUrl' | 'scratchDir' | 'candidateLimit' | 'dump'
->;
+> & {
+  /** S3 bucket holding extracted tables between runs; no cache when unset. */
+  cacheBucket?: string | undefined;
+};
 
 /** Working directory under the task's scratch volume; the mount point itself cannot be removed. */
 export const DEFAULT_SCRATCH_DIR = '/scratch/refresh';
 
-/** DATABASE_URL, SCRATCH_DIR, MB_CANDIDATE_LIMIT and MB_DUMP (all but the first optional). */
+/** DATABASE_URL, SCRATCH_DIR, MB_CANDIDATE_LIMIT, MB_DUMP and DUMP_CACHE_BUCKET (all but the first optional). */
 export function refreshConfig(env: Env): RefreshJobConfig {
   return {
     databaseUrl: requireEnv(env, 'DATABASE_URL'),
     scratchDir: env.SCRATCH_DIR || DEFAULT_SCRATCH_DIR,
     candidateLimit: optionalIntEnv(env, 'MB_CANDIDATE_LIMIT'),
     dump: env.MB_DUMP || undefined,
+    cacheBucket: env.DUMP_CACHE_BUCKET || undefined,
   };
 }
 
@@ -26,8 +31,10 @@ export async function runRefreshJob(
   runtime: JobRuntime = {},
 ): Promise<JobResult> {
   try {
+    const { cacheBucket, ...options } = config;
     const result = await runRefresh({
-      ...config,
+      ...options,
+      ...(cacheBucket ? { cache: dumpCache(s3Store(cacheBucket)) } : {}),
       signal: runtime.signal,
       onLost: runtime.onLost,
     });

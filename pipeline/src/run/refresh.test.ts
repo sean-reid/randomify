@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
 import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
+import type { Readable } from 'node:stream';
+import { dirStore } from '../testing/dir-store.js';
 import { makeKeys, serveSignedDump, type Keys, type SignedDump } from '../testing/signed-dump.js';
+import { dumpCache } from './table-cache.js';
 import { DEFAULT_SCRATCH_DIR, refreshConfig, runRefreshJob } from './refresh-job.js';
 import { CORE_TABLES, DERIVED_TABLES, runRefresh } from './refresh.js';
 
@@ -92,13 +95,13 @@ describe('runRefresh', () => {
     await expect(stat(scratch)).rejects.toThrow();
   });
 
-  it('logs a final download and extract line for each archive', async () => {
+  it('logs a final download line for each archive', async () => {
     const opts = await start(CORE_TABLES);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await runRefresh({ ...opts, rebuild: async () => ({ candidates: 0, cap: null }) });
       const lines = log.mock.calls.map(([line]) => String(line));
-      for (const step of ['download', 'extract']) {
+      for (const step of ['download']) {
         for (const archive of ['mbdump.tar.bz2', 'mbdump-derived.tar.bz2']) {
           expect(
             lines.some((l) => l.startsWith(`${step} ${archive}: `) && l.includes('(100%)')),
@@ -110,6 +113,89 @@ describe('runRefresh', () => {
     }
   });
 
+  it('saves the tables on a miss and restores them on the next run without fetching archives', async () => {
+    const opts = await start(CORE_TABLES);
+    const bucket = dirStore(join(scratch, '..', 'bucket'));
+    const cache = dumpCache(bucket.store);
+    const seen: string[][] = [];
+    const rebuild = async ({ dumpDir }: { dumpDir: string }) => {
+      seen.push((await readdir(dumpDir)).sort());
+      return { candidates: 1, cap: null };
+    };
+    await runRefresh({ ...opts, cache, rebuild });
+    expect(bucket.puts.at(-1)).toBe(`${DUMP}/manifest.json`);
+    const fetched = archiveRequests().length;
+
+    await runRefresh({ ...opts, cache, rebuild });
+    expect(archiveRequests()).toHaveLength(fetched);
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[0]).toEqual([...CORE_TABLES, ...DERIVED_TABLES].sort());
+    await expect(stat(scratch)).rejects.toThrow();
+    await rm(join(scratch, '..', 'bucket'), { recursive: true, force: true });
+  });
+
+  it('caches nothing when an archive fails its checksum', async () => {
+    const opts = await start(CORE_TABLES);
+    const bucket = dirStore(join(scratch, '..', 'bucket'));
+    dump!.replace(
+      'mbdump-derived.tar.bz2',
+      bzip2(await tarBytes([...members(DERIVED_TABLES), { name: 'mbdump/extra', data: 'x\n' }])),
+    );
+    await expect(runRefresh({ ...opts, cache: dumpCache(bucket.store) })).rejects.toThrow(
+      /sha256 mismatch/,
+    );
+    expect(bucket.puts).toEqual([]);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('finishes the run when saving to the cache fails', async () => {
+    const opts = await start(CORE_TABLES);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await runRefresh({
+        ...opts,
+        cache: dumpCache(
+          { get: async () => null, put: async () => Promise.reject(new Error('denied')) },
+          () => {},
+        ),
+        rebuild: async () => ({ candidates: 2, cap: null }),
+      });
+      expect(result).toEqual({ dump: DUMP, candidates: 2, cap: null });
+      expect(warn.mock.calls.flat().join()).toMatch(/could not cache .*denied/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('stops saving and removes the scratch when the rebuild fails', async () => {
+    const opts = await start(CORE_TABLES);
+    let aborted = false;
+    const put = (_key: string, body: Readable, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        body.resume();
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          resolve();
+        });
+      });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        runRefresh({
+          ...opts,
+          cache: dumpCache({ get: async () => null, put }, () => {}),
+          rebuild: async () => {
+            throw new Error('rebuild broke');
+          },
+        }),
+      ).rejects.toThrow(/rebuild broke/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(aborted).toBe(true);
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
   it('does nothing when another run holds the lock', async () => {
     const opts = await start(CORE_TABLES, false);
     await expect(runRefresh(opts)).resolves.toBeNull();
@@ -117,7 +203,7 @@ describe('runRefresh', () => {
     await expect(stat(scratch)).rejects.toThrow();
   });
 
-  it('extracts the core archive, drops it, and removes the scratch when a table is missing', async () => {
+  it('fails and removes the scratch when a core table is missing', async () => {
     const opts = await start(CORE_TABLES.filter((t) => t !== 'recording'));
     await expect(runRefresh(opts)).rejects.toThrow(/missing recording/);
     expect(archiveRequests()).toEqual([`/${DUMP}/mbdump.tar.bz2`]);
