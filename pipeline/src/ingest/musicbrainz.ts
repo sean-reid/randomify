@@ -1,5 +1,6 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NormalizedRecording } from './ingest.js';
 
@@ -91,7 +92,7 @@ chosen AS (
   -- via NULLS LAST instead of a 99999 sentinel that could null a real year.
   SELECT recording, release, rg, lang, yr FROM (
     SELECT recording, release, rg, lang, yr,
-           row_number() OVER (PARTITION BY recording ORDER BY yr ASC NULLS LAST, rg) AS rn
+           row_number() OVER (PARTITION BY recording ORDER BY yr ASC NULLS LAST, rg, release) AS rn
     FROM rec_rg
   ) WHERE rn = 1
 ),
@@ -112,7 +113,7 @@ rec_link AS (
   -- One exact streaming URL per (recording, platform): track-level links plus
   -- the chosen release's album-level links, mapped from host to platform id,
   -- joined "platform<US>url" with chr(31), entries with chr(1) for the JS side.
-  SELECT recording, string_agg(platform || chr(31) || url, chr(1)) AS links FROM (
+  SELECT recording, string_agg(platform || chr(31) || url, chr(1) ORDER BY platform) AS links FROM (
     SELECT recording, platform, url,
            row_number() OVER (PARTITION BY recording, platform ORDER BY url) AS rn
     FROM (
@@ -195,13 +196,19 @@ export interface DuckDbOptions {
    * memory rather than the task's, so the default of 80% overshoots the task.
    */
   memoryLimit?: string | undefined;
+  /**
+   * A database file for the loaded tables. In memory, the whole dump counts
+   * against memory_limit and crowds out the query's sorts and windows.
+   */
+  databasePath?: string | undefined;
 }
 
 export function openDuckDb(opts: DuckDbOptions = {}): Promise<DuckDBInstance> {
-  const config: Record<string, string> = {};
+  // The query sorts its own output, so load order never matters.
+  const config: Record<string, string> = { preserve_insertion_order: 'false' };
   if (opts.tempDirectory) config.temp_directory = opts.tempDirectory;
   if (opts.memoryLimit) config.memory_limit = opts.memoryLimit;
-  return DuckDBInstance.create(':memory:', config);
+  return DuckDBInstance.create(opts.databasePath ?? ':memory:', config);
 }
 
 export async function extractMusicBrainz(
@@ -209,6 +216,11 @@ export async function extractMusicBrainz(
   limit?: number,
   opts: DuckDbOptions = {},
 ): Promise<NormalizedRecording[]> {
+  if (opts.databasePath) {
+    await Promise.all(
+      [opts.databasePath, `${opts.databasePath}.wal`].map((p) => rm(p, { force: true })),
+    );
+  }
   const instance = await openDuckDb(opts);
   const connection = await instance.connect();
   try {

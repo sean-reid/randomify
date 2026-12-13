@@ -50,7 +50,37 @@ describe('openDuckDb', () => {
   });
 });
 
+describe('openDuckDb settings', () => {
+  it('turns off insertion-order preservation', async () => {
+    const instance = await openDuckDb();
+    const connection = await instance.connect();
+    const read = await connection.runAndReadAll(
+      "SELECT current_setting('preserve_insertion_order') AS p",
+    );
+    expect(read.getRowObjects()[0]!.p).toBe(false);
+    connection.closeSync();
+    instance.closeSync();
+  });
+});
+
 describe('extractMusicBrainz', () => {
+  it('returns the same rows from a database file as from memory, and leaves the file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mb-file-'));
+    try {
+      const path = join(dir, 'musicbrainz.duckdb');
+      const fromFile = await extractMusicBrainz(DUMP_DIR, undefined, { databasePath: path });
+      expect(fromFile).toEqual(await extractMusicBrainz(DUMP_DIR));
+      expect(fromFile.length).toBeGreaterThan(0);
+      expect(existsSync(path)).toBe(true);
+      expect(existsSync(`${path}.wal`)).toBe(false);
+      expect(await extractMusicBrainz(DUMP_DIR, undefined, { databasePath: path })).toEqual(
+        fromFile,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('extracts ISRC-bearing recordings, joined to artist, release group, year, country, language, genres', async () => {
     const rows = await extractMusicBrainz(DUMP_DIR);
 
