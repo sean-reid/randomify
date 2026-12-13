@@ -84,7 +84,9 @@ describe('extractMusicBrainz', () => {
   it('extracts ISRC-bearing recordings, joined to artist, release group, year, country, language, genres', async () => {
     const rows = await extractMusicBrainz(DUMP_DIR);
 
-    // Only the ISRC-bearing recording survives; the one without an ISRC is dropped.
+    // Only the ISRC-bearing recording survives; the one without an ISRC is dropped,
+    // and its track and link on the shared release never reach this row. The
+    // 2017 reissue loses to the 1997 release, so its album link stays out too.
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual({
       recordingId: 'rec-gid-paranoid',
