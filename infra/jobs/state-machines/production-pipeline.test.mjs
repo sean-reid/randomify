@@ -41,18 +41,19 @@ const machine = JSON.parse(
 const run = (job) => machine.States[`Run${title(job)}`];
 const check = (job) => machine.States[`Check${title(job)}`];
 
-const evaluate = async (expression, input, counters) => {
-  const body = expression.match(/^\{%(.*)%\}$/s)[1];
-  return jsonata(body).evaluate({}, { states: { input }, ...counters });
+const evaluate = async (expression, states, counters = {}) => {
+  const compiled = jsonata(expression.match(/^\{%(.*)%\}$/s)[1]);
+  compiled.registerFunction('parse', (text) => JSON.parse(text));
+  return compiled.evaluate({}, { states, ...counters });
 };
 
 async function route(job, input, counters) {
   const { Choices, Default } = check(job);
   for (const rule of Choices) {
-    if ((await evaluate(rule.Condition, input, counters)) === true) {
+    if ((await evaluate(rule.Condition, { input }, counters)) === true) {
       const assigned = {};
       for (const [name, expression] of Object.entries(rule.Assign ?? {})) {
-        assigned[name] = await evaluate(expression, input, counters);
+        assigned[name] = await evaluate(expression, { input }, counters);
       }
       return { next: rule.Next, counters: { ...counters, ...assigned } };
     }
@@ -144,12 +145,44 @@ test('a counter belongs to its own step', async () => {
   assert.deepEqual(result.counters, { ...fresh, resolveReruns: 1 });
 });
 
-test('Spot steps route a failed task to the same check', () => {
+const taskFailed = (cause) => ({ Error: 'States.TaskFailed', Cause: cause });
+const caught = (job, errorOutput) => evaluate(run(job).Catch[0].Output, { errorOutput });
+
+test('Spot steps catch a failed task and send it to the same check', () => {
   for (const job of spotJobs) {
     const [rule] = run(job).Catch;
     assert.deepEqual(rule.ErrorEquals, ['States.TaskFailed']);
     assert.equal(rule.Next, `Check${title(job)}`);
-    assert.match(rule.Output, /\$parse\(\$states\.errorOutput\.Cause\)/);
+  }
+});
+
+test('a JSON task failure is parsed and can rerun', async () => {
+  for (const job of spotJobs) {
+    const output = await caught(job, taskFailed(JSON.stringify(exited(75))));
+    assert.deepEqual(output, exited(75));
+    assert.equal((await route(job, output, fresh)).next, `Run${title(job)}`);
+  }
+});
+
+test('a plain-text cause keeps the error and fails the step with it', async () => {
+  const cause = 'AccessDeniedException: User is not authorized';
+  for (const job of spotJobs) {
+    for (const error of ['States.TaskFailed', 'ECS.AmazonECSException']) {
+      const output = await caught(job, { Error: error, Cause: cause });
+      assert.deepEqual({ ...output }, { Error: error, Cause: cause });
+      assert.equal((await route(job, output, fresh)).next, `${title(job)}Failed`);
+      const fail = machine.States[`${title(job)}Failed`];
+      assert.equal(await evaluate(fail.Error, { input: output }), error);
+      assert.equal(await evaluate(fail.Cause, { input: output }), cause);
+    }
+  }
+});
+
+test('a failure without a caught error uses the step defaults', async () => {
+  for (const job of jobs) {
+    const fail = machine.States[`${title(job)}Failed`];
+    assert.equal(await evaluate(fail.Error, { input: exited(1) }), `${title(job)}Failed`);
+    assert.match(await evaluate(fail.Cause, { input: exited(1) }), /did not finish cleanly/);
   }
 });
 

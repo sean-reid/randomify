@@ -64,8 +64,9 @@
     },
     "RefreshFailed": {
       "Type": "Fail",
-      "Error": "RefreshFailed",
-      "Cause": "The refresh task did not finish cleanly"
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'RefreshFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The refresh task did not finish cleanly' %}"
     },
     "RunResolve": {
       "Type": "Task",
@@ -108,7 +109,7 @@
           "ErrorEquals": [
             "States.TaskFailed"
           ],
-          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
           "Next": "CheckResolve"
         }
       ],
@@ -134,8 +135,9 @@
     },
     "ResolveFailed": {
       "Type": "Fail",
-      "Error": "ResolveFailed",
-      "Cause": "The resolve task did not finish cleanly"
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'ResolveFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The resolve task did not finish cleanly' %}"
     },
     "RunWeights": {
       "Type": "Task",
@@ -178,7 +180,7 @@
           "ErrorEquals": [
             "States.TaskFailed"
           ],
-          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
           "Next": "CheckWeights"
         }
       ],
@@ -204,8 +206,9 @@
     },
     "WeightsFailed": {
       "Type": "Fail",
-      "Error": "WeightsFailed",
-      "Cause": "The weights task did not finish cleanly"
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'WeightsFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The weights task did not finish cleanly' %}"
     },
     "RunThumbs": {
       "Type": "Task",
@@ -248,7 +251,7 @@
           "ErrorEquals": [
             "States.TaskFailed"
           ],
-          "Output": "{% $parse($states.errorOutput.Cause) %}",
+          "Output": "{% ($e := $states.errorOutput.Error; $c := $states.errorOutput.Cause; $e = 'States.TaskFailed' and $substring($c, 0, 1) = '{' ? $parse($c) : {'Error': $e, 'Cause': $c}) %}",
           "Next": "CheckThumbs"
         }
       ],
@@ -274,8 +277,9 @@
     },
     "ThumbsFailed": {
       "Type": "Fail",
-      "Error": "ThumbsFailed",
-      "Cause": "The thumbs task did not finish cleanly"
+      "QueryLanguage": "JSONata",
+      "Error": "{% $states.input.Error ? $states.input.Error : 'ThumbsFailed' %}",
+      "Cause": "{% $states.input.Cause ? $states.input.Cause : 'The thumbs task did not finish cleanly' %}"
     },
     "Done": {
       "Type": "Succeed"
