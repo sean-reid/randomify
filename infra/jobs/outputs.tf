@@ -33,3 +33,19 @@ output "task_definition_arns" {
 output "schedule_states" {
   value = { for key, schedule in aws_scheduler_schedule.job : key => schedule.state }
 }
+
+output "github_push_role_arn" {
+  value = aws_iam_role.github_push.arn
+}
+
+output "github_migrate_role_arns" {
+  value = { for key, role in aws_iam_role.github_migrate : key => role.arn }
+}
+
+output "migrate_families" {
+  value = { for key, migrate in local.migrate : key => migrate.family }
+}
+
+output "migrate_parameter_names" {
+  value = { for key, parameter in aws_ssm_parameter.migrate_url : key => parameter.name }
+}

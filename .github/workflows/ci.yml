@@ -61,3 +61,6 @@ jobs:
         run: pnpm test
         env:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+      - name: Test the deploy scripts
+        run: node --test .github/scripts/*.test.mjs

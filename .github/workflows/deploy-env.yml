@@ -1,6 +1,6 @@
 name: Deploy environment
 
-# Reusable deploy of one environment: the API Worker, the web Worker,
+# Reusable deploy of one environment: the schema migration, the API Worker, the web Worker,
 # then a smoke check that the live /health reports the commit just deployed.
 on:
   workflow_call:
@@ -17,6 +17,10 @@ on:
       api_host:
         required: true
         type: string
+      image:
+        description: Pipeline image to migrate with, as repository@sha256:<digest>
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,6 +29,9 @@ jobs:
   deploy:
     name: Deploy ${{ inputs.environment }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     environment: ${{ inputs.environment }}
     concurrency:
       group: deploy-${{ inputs.environment }}
@@ -40,6 +47,17 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_MIGRATE_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Migrate the schema
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE: ${{ inputs.image }}
+          SUBNETS: ${{ vars.MIGRATE_SUBNET_IDS }}
+          SECURITY_GROUP: ${{ vars.MIGRATE_SECURITY_GROUP_ID }}
+        run: node .github/scripts/migrate-task.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @randomify/shared build
       - name: Deploy API Worker

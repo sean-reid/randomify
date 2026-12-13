@@ -1,0 +1,66 @@
+name: Push pipeline image
+
+# Reusable: builds the arm64 pipeline image from the current commit, pushes it to ECR
+# tagged with the commit SHA, and outputs the pushed reference as repository@digest.
+on:
+  workflow_call:
+    outputs:
+      image:
+        description: Pushed image reference, repository@sha256:<digest>
+        value: ${{ jobs.push.outputs.image }}
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    name: Build and push
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image: ${{ steps.lookup.outputs.image || steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_PUSH_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Look for an existing image
+        id: lookup
+        env:
+          REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
+        run: |
+          errors="$RUNNER_TEMP/describe-images.err"
+          if digest=$(aws ecr describe-images --repository-name "${REPOSITORY#*/}" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>"$errors"); then
+            echo "$GITHUB_SHA is already pushed as $digest"
+            echo "image=$REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+          elif grep -q ImageNotFoundException "$errors"; then
+            echo "$GITHUB_SHA is not pushed yet"
+          else
+            cat "$errors" >&2
+            exit 1
+          fi
+
+      - name: Build
+        if: steps.lookup.outputs.image == ''
+        env:
+          REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
+        run: docker build -f pipeline/Dockerfile -t "$REPOSITORY:$GITHUB_SHA" .
+
+      - name: Push
+        if: steps.lookup.outputs.image == ''
+        id: push
+        env:
+          REPOSITORY: ${{ vars.ECR_REPOSITORY_URL }}
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY%%/*}"
+          docker push "$REPOSITORY:$GITHUB_SHA"
+          image=$(docker image inspect -f '{{index .RepoDigests 0}}' "$REPOSITORY:$GITHUB_SHA")
+          echo "pushed $image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"

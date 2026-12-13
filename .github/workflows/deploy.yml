@@ -11,10 +11,21 @@ permissions:
   contents: read
 
 jobs:
-  dev:
+  image:
     if: "${{ !startsWith(github.event.head_commit.message, 'chore: release') }}"
+    uses: ./.github/workflows/push-image.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  dev:
+    needs: image
     uses: ./.github/workflows/deploy-env.yml
     secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
     with:
       environment: dev
       api_host: api.dev.randomify.net
+      image: ${{ needs.image.outputs.image }}
