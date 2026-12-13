@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { DuckDBInstance } from '@duckdb/node-api';
 import { extractMusicBrainz, openDuckDb } from './musicbrainz.js';
 
 const DUMP_DIR = fileURLToPath(new URL('../../fixtures/mbdump', import.meta.url));
@@ -22,6 +23,30 @@ describe('openDuckDb', () => {
     expect(existsSync(spill)).toBe(true);
     connection.closeSync();
     instance.closeSync();
+    rmSync(join(spill, '..'), { recursive: true, force: true });
+  });
+
+  it('takes half of a container memory limit and the DuckDB default without one', async () => {
+    const limitOf = async (bytes: number): Promise<string> => {
+      const instance = await openDuckDb(undefined, bytes);
+      const connection = await instance.connect();
+      const read = await connection.runAndReadAll("SELECT current_setting('memory_limit') AS m");
+      const value = String(read.getRowObjects()[0]!.m);
+      connection.closeSync();
+      instance.closeSync();
+      return value;
+    };
+    const reference = await DuckDBInstance.create(':memory:', { memory_limit: '1024MB' });
+    const refConnection = await reference.connect();
+    const expected = String(
+      (
+        await refConnection.runAndReadAll("SELECT current_setting('memory_limit') AS m")
+      ).getRowObjects()[0]!.m,
+    );
+    refConnection.closeSync();
+    reference.closeSync();
+    expect(await limitOf(2 * 1024 ** 3)).toBe(expected);
+    expect(await limitOf(0)).not.toBe(expected);
   });
 });
 
