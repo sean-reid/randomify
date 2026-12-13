@@ -113,7 +113,7 @@ rec_link AS (
   -- One exact streaming URL per (recording, platform): track-level links plus
   -- the chosen release's album-level links, mapped from host to platform id,
   -- joined "platform<US>url" with chr(31), entries with chr(1) for the JS side.
-  SELECT recording, string_agg(platform || chr(31) || url, chr(1)) AS links FROM (
+  SELECT recording, string_agg(platform || chr(31) || url, chr(1) ORDER BY platform) AS links FROM (
     SELECT recording, platform, url,
            row_number() OVER (PARTITION BY recording, platform ORDER BY url) AS rn
     FROM (
