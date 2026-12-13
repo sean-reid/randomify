@@ -25,14 +25,14 @@ locals {
       cpu         = 1024, memory = 2048, storage = 21, scratch = false
       env         = {}
       cap_seconds = local.hour, retry_age_seconds = 2 * local.hour
-      cron        = "cron(0 7 * * ? *)", spot = true
+      cron        = "cron(30 11 * * ? *)", spot = true
     }
     "production-thumbs" = {
       environment = "production", job = "thumbs"
       cpu         = 256, memory = 512, storage = 21, scratch = false
       env         = {}
-      cap_seconds = local.hour / 2, retry_age_seconds = local.hour / 2
-      cron        = "cron(30 7 * * ? *)", spot = true
+      cap_seconds = local.hour, retry_age_seconds = local.hour / 2
+      cron        = "cron(45 11 * * ? *)", spot = true
     }
     "staging-load" = {
       environment = "staging", job = "load"
