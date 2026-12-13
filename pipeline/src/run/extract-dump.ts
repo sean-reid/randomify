@@ -5,6 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import tar from 'tar-stream';
 import unbzip2 from 'unbzip2-stream';
+import type { ProgressMeter } from './progress.js';
 
 const TABLE_NAME = /^[a-z_]+$/;
 const MEMBER_DIR = 'mbdump';
@@ -17,6 +18,8 @@ export interface ExtractDumpOptions {
   /** Table names to extract from mbdump/; extraction fails if one is absent. */
   required: readonly string[];
   signal?: AbortSignal;
+  /** Counts compressed bytes read from the archive. */
+  progress?: ProgressMeter;
 }
 
 function checkTables(names: readonly string[]): void {
@@ -35,7 +38,7 @@ function checkMemberPath(name: string): void {
 }
 
 // Decodes through unbzip2-stream, which ignores backpressure on its own.
-function bunzip(): Transform {
+function bunzip(progress?: ProgressMeter): Transform {
   const decoder = unbzip2();
   return new Transform({
     construct(callback) {
@@ -43,7 +46,8 @@ function bunzip(): Transform {
       decoder.on('error', (err) => this.destroy(err));
       callback();
     },
-    transform(chunk, _enc, callback) {
+    transform(chunk: Buffer, _enc, callback) {
+      progress?.add(chunk.length);
       decoder.write(chunk);
       callback();
     },
@@ -101,7 +105,7 @@ export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
 
   const reading = pipeline(
     createReadStream(opts.archive, { highWaterMark: READ_CHUNK }),
-    bunzip(),
+    bunzip(opts.progress),
     extract,
     { signal },
   );
@@ -116,6 +120,7 @@ export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
     if (read.status === 'rejected') throw read.reason;
     const missing = opts.required.filter((t) => !written.includes(t));
     if (missing.length > 0) throw new Error(`archive is missing ${missing.join(', ')}`);
+    opts.progress?.done();
   } catch (err) {
     await Promise.all(written.map((t) => rm(join(dir, t), { force: true })));
     throw err;

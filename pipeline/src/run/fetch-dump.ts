@@ -3,10 +3,11 @@ import { rmSync } from 'node:fs';
 import { mkdir, open as openFile, rename, rm } from 'node:fs/promises';
 import { get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createMessage, readKey, readSignature, verify } from 'openpgp';
 import { MUSICBRAINZ_KEY_FINGERPRINT, MUSICBRAINZ_PUBLIC_KEY } from './musicbrainz-key.js';
+import type { ProgressMeter } from './progress.js';
 
 export const DUMP_BASE_URL = 'https://data.metabrainz.org/pub/musicbrainz/data/fullexport';
 export const DEFAULT_ARCHIVES = ['mbdump.tar.bz2', 'mbdump-derived.tar.bz2'];
@@ -37,6 +38,8 @@ export interface FetchDumpOptions {
   onDump?: (dump: string) => void;
   /** Stops the download; the partial file is removed. */
   signal?: AbortSignal;
+  /** Called per archive with its size when the server sends one; returns the byte counter. */
+  onDownload?: (archive: string, total: number | undefined) => ProgressMeter;
 }
 
 interface Net {
@@ -162,10 +165,16 @@ async function downloadVerified(
   expected: string,
   net: Net,
   signal?: AbortSignal,
+  onDownload?: FetchDumpOptions['onDownload'],
 ): Promise<void> {
   const part = `${dest}${PART_SUFFIX}`;
   const hash = createHash('sha256');
   const res = await request(url, net);
+  const length = Number(res.headers['content-length']);
+  const meter = onDownload?.(
+    basename(dest),
+    Number.isFinite(length) && length > 0 ? length : undefined,
+  );
   let handle;
   try {
     handle = await openFile(part, 'wx');
@@ -185,12 +194,14 @@ async function downloadVerified(
       async function* (source: AsyncIterable<Buffer>) {
         for await (const chunk of source) {
           hash.update(chunk);
+          meter?.add(chunk.length);
           yield chunk;
         }
       },
       handle.createWriteStream(),
       signal ? { signal } : {},
     );
+    meter?.done();
     const actual = hash.digest('hex');
     if (actual !== expected) {
       throw new Error(`sha256 mismatch for ${url.pathname}: expected ${expected}, got ${actual}`);
@@ -245,7 +256,14 @@ export async function fetchDump(opts: FetchDumpOptions): Promise<FetchedDump> {
       const want = expected.get(name)!;
       const dest = join(opts.outDir, name);
       opts.signal?.throwIfAborted();
-      await downloadVerified(new URL(`${dir}/${name}`), dest, want, net, opts.signal);
+      await downloadVerified(
+        new URL(`${dir}/${name}`),
+        dest,
+        want,
+        net,
+        opts.signal,
+        opts.onDownload,
+      );
       written.push(dest);
       files[name] = dest;
     }

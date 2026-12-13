@@ -158,6 +158,26 @@ describe('fetchDump', () => {
     expect((await stat(result.files[CORE]!)).size).toBe(300_000);
   });
 
+  it('counts every downloaded byte against the size the server sent', async () => {
+    const { run } = await setup();
+    const counted: Record<string, { total: number | undefined; bytes: number; done: boolean }> = {};
+    const result = await run({
+      onDownload: (name, total) => {
+        const entry: { total: number | undefined; bytes: number; done: boolean } = {
+          total,
+          bytes: 0,
+          done: false,
+        };
+        counted[name] = entry;
+        return { add: (n) => (entry.bytes += n), done: () => (entry.done = true) };
+      },
+    });
+    for (const [name, path] of Object.entries(result.files)) {
+      const size = (await stat(path)).size;
+      expect(counted[name]).toEqual({ total: size, bytes: size, done: true });
+    }
+  });
+
   it('fails and leaves no files when an archive byte is flipped', async () => {
     const bad = Buffer.from(ARCHIVES[DERIVED]!);
     bad[1234] = (bad[1234] ?? 0) ^ 0xff;
