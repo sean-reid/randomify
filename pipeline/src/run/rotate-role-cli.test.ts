@@ -70,6 +70,17 @@ describe.skipIf(!existsSync(CLI))('rotate-neon-role api', () => {
     );
   });
 
+  it('requires the project when only the key is set', () => {
+    const result = spawnSync(process.execPath, [BIN, 'dev', 'thumbs', '--env-file', envFile], {
+      encoding: 'utf8',
+      env: { ...process.env, NEON_API_KEY, NEON_PROJECT_ID: '' },
+    });
+    expect(result.status).toBe(1);
+    expect(`${result.stdout}${result.stderr}`).toContain(
+      'NEON_API_KEY and NEON_PROJECT_ID are required',
+    );
+  });
+
   it('dry run needs no Neon key or project', () => {
     const result = spawnSync(
       process.execPath,

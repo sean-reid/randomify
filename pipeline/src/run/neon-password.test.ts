@@ -82,12 +82,20 @@ describe('resetRolePassword', () => {
     expect(api.passwords).toHaveLength(1);
   });
 
-  it('removes the throwaway when the reset after it fails', async () => {
+  it('removes the throwaway when Neon refuses the reset after it', async () => {
+    const { deps, sql } = setup({ setPassword: () => Promise.resolve(false) }, false);
+    await expect(resetRolePassword(deps, KEY, 'prj-1', ENDPOINT, 'job_thumbs')).rejects.toThrow(
+      /role without password/,
+    );
+    expect(sql).toEqual(['throwaway', null]);
+  });
+
+  it('keeps the throwaway once Neon has accepted the reset, which may still apply', async () => {
     const { deps, sql } = setup({ statuses: ['failed'] }, false);
     await expect(resetRolePassword(deps, KEY, 'prj-1', ENDPOINT, 'job_thumbs')).rejects.toThrow(
       /operation op-1 failed/,
     );
-    expect(sql).toEqual(['throwaway', null]);
+    expect(sql).toEqual(['throwaway']);
   });
 
   it('fails when the operation fails', async () => {

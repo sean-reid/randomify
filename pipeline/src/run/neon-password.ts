@@ -121,27 +121,38 @@ async function waitFor(
   }
 }
 
-async function resetOnce(
+async function postReset(
   deps: NeonPasswordDeps,
   apiKey: string,
   branch: Branch,
   role: string,
-): Promise<string> {
+): Promise<{ password: string; operations: Operation[] }> {
   const path = `/projects/${encodeURIComponent(branch.projectId)}/branches/${encodeURIComponent(branch.branchId)}/roles/${encodeURIComponent(role)}/reset_password`;
   const { role: reset, operations } = await request<{
     role: { password?: string };
     operations: Operation[];
   }>(deps, apiKey, path, 'POST');
   if (!reset.password) throw new Error('Neon API returned no password');
+  return { password: reset.password, operations };
+}
+
+async function resetOnce(
+  deps: NeonPasswordDeps,
+  apiKey: string,
+  branch: Branch,
+  role: string,
+): Promise<string> {
+  const { password, operations } = await postReset(deps, apiKey, branch, role);
   await waitFor(deps, apiKey, branch.projectId, operations);
-  return reset.password;
+  return password;
 }
 
 /**
  * Have Neon generate a new password for a role and return it once the change
  * has applied, so the password never appears in SQL text. A role created with
  * no password first gets a random throwaway through SQL, replaced at once by the
- * reset, and removed again if that reset fails.
+ * reset, and removed again if Neon refuses that reset. Once Neon accepts it the
+ * throwaway stays, since the reset may still apply.
  */
 export async function resetRolePassword(
   deps: NeonPasswordDeps,
@@ -158,8 +169,9 @@ export async function resetRolePassword(
   }
   deps.log?.(`${role}: has no password yet, setting a throwaway to replace`);
   await deps.setSqlPassword(role, deps.throwaway());
+  let accepted: { password: string; operations: Operation[] };
   try {
-    return await resetOnce(deps, apiKey, branch, role);
+    accepted = await postReset(deps, apiKey, branch, role);
   } catch (error) {
     try {
       await deps.setSqlPassword(role, null);
@@ -170,4 +182,6 @@ export async function resetRolePassword(
     }
     throw error;
   }
+  await waitFor(deps, apiKey, branch.projectId, accepted.operations);
+  return accepted.password;
 }

@@ -15,6 +15,7 @@ import {
   readDatabaseUrl,
   realDeps,
   rotate,
+  setSqlPassword,
   type RotateDeps,
 } from './rotate-role.js';
 
@@ -169,6 +170,18 @@ describe('putParameter', () => {
   });
 });
 
+describe('setSqlPassword', () => {
+  it('refuses a role it does not manage before connecting', async () => {
+    await expect(setSqlPassword(OWNER, 'neondb_owner', 'abc')).rejects.toThrow(/unknown role/);
+  });
+
+  it('refuses a password that could break out of the literal', async () => {
+    await expect(setSqlPassword(OWNER, 'job_thumbs', "abc'; DROP ROLE x; --")).rejects.toThrow(
+      /malformed password/,
+    );
+  });
+});
+
 describe('describeDryRun', () => {
   it('names the steps and holds no credentials', () => {
     const text = describeDryRun(options).join('\n');
@@ -251,22 +264,25 @@ describe('rotateApi', () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it('says the password is lost and removes the file when the URL cannot be written', async () => {
-    const out = scratch();
-    const deps = apiDeps({
-      resetPassword: () => {
-        chmodSync(out, 0o400);
-        return Promise.resolve(NEW_PASSWORD);
-      },
-    });
-    const error = (await rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps).catch(
-      (e: unknown) => e,
-    )) as Error;
-    expect(error).toBeInstanceOf(RotateError);
-    expect(error.message).toMatch(/password was reset but .* could not be written/);
-    expect(error.message).not.toContain(NEW_PASSWORD);
-    expect(existsSync(out)).toBe(false);
-  });
+  it.skipIf(process.getuid?.() === 0)(
+    'says the password is lost and removes the file when the URL cannot be written',
+    async () => {
+      const out = scratch();
+      const deps = apiDeps({
+        resetPassword: () => {
+          chmodSync(out, 0o400);
+          return Promise.resolve(NEW_PASSWORD);
+        },
+      });
+      const error = (await rotateApi({ environment: 'dev', ownerUrl: OWNER, out }, deps).catch(
+        (e: unknown) => e,
+      )) as Error;
+      expect(error).toBeInstanceOf(RotateError);
+      expect(error.message).toMatch(/password was reset but .* could not be written/);
+      expect(error.message).not.toContain(NEW_PASSWORD);
+      expect(existsSync(out)).toBe(false);
+    },
+  );
 
   it('keeps the file and scrubs secrets when the login check fails', async () => {
     const out = scratch();
