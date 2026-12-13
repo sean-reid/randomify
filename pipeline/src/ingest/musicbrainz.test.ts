@@ -47,6 +47,7 @@ describe('openDuckDb', () => {
     reference.closeSync();
     expect(await limitOf(2 * 1024 ** 3)).toBe(expected);
     expect(await limitOf(0)).not.toBe(expected);
+    expect(await limitOf(Number.MAX_SAFE_INTEGER)).toBe(await limitOf(0));
   });
 });
 

@@ -1,5 +1,6 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedRecording } from './ingest.js';
 
@@ -198,7 +199,10 @@ export function openDuckDb(
 ): Promise<DuckDBInstance> {
   const config: Record<string, string> = {};
   if (tempDirectory) config.temp_directory = tempDirectory;
-  if (containerBytes > 0) config.memory_limit = `${Math.floor(containerBytes / 2 / 2 ** 20)}MB`;
+  // Without a limit Node reports 0 or a huge sentinel; only a value under physical memory is one.
+  if (containerBytes > 0 && containerBytes < totalmem()) {
+    config.memory_limit = `${Math.max(1, Math.floor(containerBytes / 2 / 2 ** 20))}MB`;
+  }
   return DuckDBInstance.create(':memory:', config);
 }
 
