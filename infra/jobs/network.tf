@@ -31,15 +31,17 @@ resource "aws_subnet" "public" {
   tags = { Name = "randomify-jobs-public-${count.index}" }
 }
 
+# Routes are separate resources: GuardDuty adds its own to this table for the Fargate agent.
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.jobs.id
 
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.jobs.id
-  }
-
   tags = { Name = "randomify-jobs-public" }
+}
+
+resource "aws_route" "internet" {
+  route_table_id         = aws_route_table.public.id
+  destination_cidr_block = "0.0.0.0/0"
+  gateway_id             = aws_internet_gateway.jobs.id
 }
 
 resource "aws_route_table_association" "public" {
