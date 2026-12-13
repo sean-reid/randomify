@@ -53,7 +53,7 @@ async function requireWeightsRole(client: SqlClient): Promise<void> {
   const { rows } = await client.query('SELECT current_user AS name');
   if (rows[0]?.name !== WEIGHTS_ROLE) {
     throw new Error(
-      `the weight tables belong to ${WEIGHTS_ROLE} now; run the weights job as ${WEIGHTS_ROLE} (WEIGHTS_DATABASE_URL on the laptop), not as ${String(rows[0]?.name)}`,
+      `the weight tables belong to ${WEIGHTS_ROLE} now; run the weights job with ${WEIGHTS_ROLE}'s DATABASE_URL, not as ${String(rows[0]?.name)}`,
     );
   }
 }

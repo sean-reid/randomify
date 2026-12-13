@@ -213,7 +213,7 @@ async function apiCanRead(): Promise<void> {
 
 const MIGRATE_CLI = new URL('../../dist/run/migrate.js', import.meta.url).pathname;
 
-/** The real migrate CLI against `url`, as the laptop's cron or an operator runs it. */
+/** The real migrate CLI against `url`, as an operator runs it. */
 function runMigrate(
   url: string,
   ...args: string[]
