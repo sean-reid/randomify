@@ -1,5 +1,6 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NormalizedRecording } from './ingest.js';
 
@@ -91,7 +92,7 @@ chosen AS (
   -- via NULLS LAST instead of a 99999 sentinel that could null a real year.
   SELECT recording, release, rg, lang, yr FROM (
     SELECT recording, release, rg, lang, yr,
-           row_number() OVER (PARTITION BY recording ORDER BY yr ASC NULLS LAST, rg) AS rn
+           row_number() OVER (PARTITION BY recording ORDER BY yr ASC NULLS LAST, rg, release) AS rn
     FROM rec_rg
   ) WHERE rn = 1
 ),
@@ -215,6 +216,11 @@ export async function extractMusicBrainz(
   limit?: number,
   opts: DuckDbOptions = {},
 ): Promise<NormalizedRecording[]> {
+  if (opts.databasePath) {
+    await Promise.all(
+      [opts.databasePath, `${opts.databasePath}.wal`].map((p) => rm(p, { force: true })),
+    );
+  }
   const instance = await openDuckDb(opts);
   const connection = await instance.connect();
   try {

@@ -72,6 +72,10 @@ describe('extractMusicBrainz', () => {
       expect(fromFile).toEqual(await extractMusicBrainz(DUMP_DIR));
       expect(fromFile.length).toBeGreaterThan(0);
       expect(existsSync(path)).toBe(true);
+      expect(existsSync(`${path}.wal`)).toBe(false);
+      expect(await extractMusicBrainz(DUMP_DIR, undefined, { databasePath: path })).toEqual(
+        fromFile,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
