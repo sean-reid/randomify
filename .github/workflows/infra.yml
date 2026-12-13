@@ -5,10 +5,16 @@ on:
     branches: [dev, main]
     paths:
       - 'infra/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/infra.yml'
   pull_request:
     paths:
       - 'infra/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/infra.yml'
 
 concurrency:
