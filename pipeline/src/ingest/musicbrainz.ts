@@ -86,6 +86,9 @@ rec_rg AS (
   JOIN medium m ON m.id = t.medium
   JOIN release r ON r.id = m.release
   LEFT JOIN release_group_meta rgm ON rgm.id = r.release_group
+  -- Only ISRC-bearing recordings reach the output; ranking every track's
+  -- release outgrows the rebuild's memory in the final join.
+  WHERE t.recording IN (SELECT recording FROM isrc1)
 ),
 chosen AS (
   -- Earliest dated release per recording (a known year beats an unknown one),
@@ -129,6 +132,7 @@ rec_link AS (
           ELSE NULL END AS platform
       FROM (
         SELECT lru.recording AS recording, u.url AS url FROM lru JOIN urls u ON u.id = lru.url
+        WHERE lru.recording IN (SELECT recording FROM isrc1)
         UNION ALL
         SELECT ch.recording AS recording, u.url AS url
         FROM chosen ch JOIN lrelu ON lrelu.release = ch.release JOIN urls u ON u.id = lrelu.url
