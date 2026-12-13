@@ -1,10 +1,12 @@
 const MB = 1024 * 1024;
 
 export interface ProgressMeter {
-  /** Count bytes; logs at most once per interval. */
+  /** Count bytes. */
   add(bytes: number): void;
-  /** Log the final total. */
+  /** Log the final total and stop. */
   done(): void;
+  /** Stop without a final line, on a failure the caller reports itself. */
+  stop(): void;
 }
 
 export interface MeterOptions {
@@ -24,25 +26,28 @@ function line(label: string, bytes: number, total: number | undefined, ms: numbe
   return `${label}: ${(bytes / MB).toFixed(0)} MB${share}, ${rate} MB/s`;
 }
 
-/** Byte counter that reports throughput, so a long silent step shows its rate in the log. */
+/**
+ * Byte counter that logs its total and rate on a timer, so a long step shows
+ * its progress in the log and a stalled one shows the count stopped moving.
+ */
 export function progressMeter(opts: MeterOptions): ProgressMeter {
   const now = opts.now ?? Date.now;
   const log = opts.log ?? console.log;
-  const interval = opts.intervalMs ?? 60_000;
   const started = now();
-  let last = started;
   let bytes = 0;
+  const report = (): void => log(line(opts.label, bytes, opts.total, now() - started));
+  const timer = setInterval(report, opts.intervalMs ?? 60_000);
+  timer.unref();
   return {
     add(n) {
       bytes += n;
-      const t = now();
-      if (t - last >= interval) {
-        last = t;
-        log(line(opts.label, bytes, opts.total, t - started));
-      }
     },
     done() {
-      log(line(opts.label, bytes, opts.total, now() - started));
+      clearInterval(timer);
+      report();
+    },
+    stop() {
+      clearInterval(timer);
     },
   };
 }

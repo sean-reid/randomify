@@ -201,13 +201,14 @@ async function downloadVerified(
       handle.createWriteStream(),
       signal ? { signal } : {},
     );
-    meter?.done();
     const actual = hash.digest('hex');
     if (actual !== expected) {
       throw new Error(`sha256 mismatch for ${url.pathname}: expected ${expected}, got ${actual}`);
     }
     await rename(part, dest);
+    meter?.done();
   } catch (err) {
+    meter?.stop();
     await rm(part, { force: true });
     throw err;
   } finally {

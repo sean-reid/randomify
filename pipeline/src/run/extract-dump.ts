@@ -122,6 +122,7 @@ export async function extractDump(opts: ExtractDumpOptions): Promise<string[]> {
     if (missing.length > 0) throw new Error(`archive is missing ${missing.join(', ')}`);
     opts.progress?.done();
   } catch (err) {
+    opts.progress?.stop();
     await Promise.all(written.map((t) => rm(join(dir, t), { force: true })));
     throw err;
   }

@@ -169,7 +169,11 @@ describe('fetchDump', () => {
           done: false,
         };
         counted[name] = entry;
-        return { add: (n) => (entry.bytes += n), done: () => (entry.done = true) };
+        return {
+          add: (n) => (entry.bytes += n),
+          done: () => (entry.done = true),
+          stop: () => {},
+        };
       },
     });
     for (const [name, path] of Object.entries(result.files)) {
@@ -182,8 +186,18 @@ describe('fetchDump', () => {
     const bad = Buffer.from(ARCHIVES[DERIVED]!);
     bad[1234] = (bad[1234] ?? 0) ^ 0xff;
     const { run, outDir } = await setup({ archives: { ...ARCHIVES, [DERIVED]: bad } });
-    await expect(run()).rejects.toThrow(/sha256 mismatch/);
+    const ended: string[] = [];
+    await expect(
+      run({
+        onDownload: (name) => ({
+          add: () => {},
+          done: () => ended.push(`${name} done`),
+          stop: () => ended.push(`${name} stopped`),
+        }),
+      }),
+    ).rejects.toThrow(/sha256 mismatch/);
     expect(await readdir(outDir)).toEqual([]);
+    expect(ended).toEqual([`${CORE} done`, `${DERIVED} stopped`]);
   });
 
   it('leaves nothing under the final name or as a part file when the body is cut off', async () => {

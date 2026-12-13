@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bzip2, tarBytes, type Member } from '../testing/dump-archive.js';
 import { BOOL_OID, startFakeServer, type FakeServer } from '../testing/fake-pg-server.js';
 import { makeKeys, serveSignedDump, type Keys, type SignedDump } from '../testing/signed-dump.js';
@@ -90,6 +90,24 @@ describe('runRefresh', () => {
     ]);
     expect(dump!.requests.filter((r) => r === '/LATEST')).toHaveLength(1);
     await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('logs a final download and extract line for each archive', async () => {
+    const opts = await start(CORE_TABLES);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runRefresh({ ...opts, rebuild: async () => ({ candidates: 0, cap: null }) });
+      const lines = log.mock.calls.map(([line]) => String(line));
+      for (const step of ['download', 'extract']) {
+        for (const archive of ['mbdump.tar.bz2', 'mbdump-derived.tar.bz2']) {
+          expect(
+            lines.some((l) => l.startsWith(`${step} ${archive}: `) && l.includes('(100%)')),
+          ).toBe(true);
+        }
+      }
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('does nothing when another run holds the lock', async () => {

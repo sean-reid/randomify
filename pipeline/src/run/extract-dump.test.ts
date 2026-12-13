@@ -61,7 +61,7 @@ describe('extractDump', () => {
       archive,
       outDir,
       required: ['recording'],
-      progress: { add: (n) => (bytes += n), done: () => (done = true) },
+      progress: { add: (n) => (bytes += n), done: () => (done = true), stop: () => {} },
     });
     expect(bytes).toBe((await stat(archive)).size);
     expect(done).toBe(true);
