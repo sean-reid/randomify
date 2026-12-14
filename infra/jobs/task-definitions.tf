@@ -1,3 +1,12 @@
+locals {
+  # Built from the family name, which is known at plan time, so a new revision changes nothing
+  # that names the family.
+  job_family_arns = {
+    for key, task in aws_ecs_task_definition.job :
+    key => "arn:aws:ecs:${local.region}:${local.account_id}:task-definition/${task.family}"
+  }
+}
+
 resource "aws_ecs_cluster_capacity_providers" "jobs" {
   cluster_name       = aws_ecs_cluster.jobs.name
   capacity_providers = ["FARGATE", "FARGATE_SPOT"]

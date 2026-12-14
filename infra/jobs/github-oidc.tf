@@ -115,18 +115,26 @@ data "aws_iam_policy_document" "github_migrate" {
   }
 
   statement {
-    sid     = "PassTaskRoles"
-    actions = ["iam:PassRole"]
-    resources = concat(
-      [aws_iam_role.migrate_execution[each.key].arn, aws_iam_role.migrate_task[each.key].arn],
-      [for key, job in local.jobs : aws_iam_role.execution[key].arn if job.environment == each.key],
-      [for key, job in local.scratch_jobs : aws_iam_role.task[key].arn if job.environment == each.key],
-    )
+    sid       = "PassTaskRoles"
+    actions   = ["iam:PassRole"]
+    resources = local.deploy_task_roles[each.key]
 
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
       values   = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid       = "TagRevisions"
+    actions   = ["ecs:TagResource"]
+    resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task-definition/randomify-${each.key}-*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ecs:CreateAction"
+      values   = ["RegisterTaskDefinition"]
     }
   }
 
@@ -149,4 +157,15 @@ resource "aws_iam_role_policy" "github_migrate" {
   name   = "migrate"
   role   = aws_iam_role.github_migrate[each.key].id
   policy = data.aws_iam_policy_document.github_migrate[each.key].json
+}
+
+locals {
+  # Every role a deploy hands to ECS: its migrate task's and each of its environment's jobs'.
+  deploy_task_roles = {
+    for environment in local.environments : environment => concat(
+      [aws_iam_role.migrate_execution[environment].arn, aws_iam_role.migrate_task[environment].arn],
+      [for key, job in local.jobs : aws_iam_role.execution[key].arn if job.environment == environment],
+      [for key, job in local.scratch_jobs : aws_iam_role.task[key].arn if job.environment == environment],
+    )
+  }
 }

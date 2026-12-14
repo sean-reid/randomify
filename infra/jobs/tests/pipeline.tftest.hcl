@@ -103,38 +103,6 @@ variables {
 run "pipeline_definition" {
   command = plan
 
-  override_resource {
-    target = aws_ecs_task_definition.job["production-refresh"]
-    values = {
-      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-refresh:1"
-      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-refresh"
-    }
-  }
-
-  override_resource {
-    target = aws_ecs_task_definition.job["production-resolve"]
-    values = {
-      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-resolve:1"
-      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-resolve"
-    }
-  }
-
-  override_resource {
-    target = aws_ecs_task_definition.job["production-weights"]
-    values = {
-      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-weights:1"
-      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-weights"
-    }
-  }
-
-  override_resource {
-    target = aws_ecs_task_definition.job["production-thumbs"]
-    values = {
-      arn                  = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-thumbs:1"
-      arn_without_revision = "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-production-thumbs"
-    }
-  }
-
   assert {
     condition = alltrue([
       for key, state in {
@@ -156,7 +124,7 @@ run "pipeline_definition" {
         production-weights = "RunWeights"
         production-thumbs  = "RunThumbs"
       } :
-      jsondecode(local.pipeline_definition).States[state].Arguments.TaskDefinition == "arn:aws:ecs:us-west-2:111122223333:task-definition/randomify-${key}"
+      jsondecode(local.pipeline_definition).States[state].Arguments.TaskDefinition == "arn:aws:ecs:us-west-2:${local.account_id}:task-definition/randomify-${key}"
     ])
     error_message = "a task state must run its job's latest revision, by family"
   }
@@ -226,6 +194,16 @@ run "job_image" {
   assert {
     condition     = aws_ssm_parameter.job_families["dev"].insecure_value == "randomify-dev-load"
     error_message = "the dev job families are not the dev load"
+  }
+
+  assert {
+    condition     = aws_ssm_parameter.job_families["staging"].insecure_value == "randomify-staging-load"
+    error_message = "the staging job families are not the staging load"
+  }
+
+  assert {
+    condition     = { for environment, roles in local.deploy_task_roles : environment => length(roles) } == { dev = 4, staging = 4, production = 7 }
+    error_message = "a deploy role cannot pass every role its environment's migrate and job tasks use"
   }
 
   assert {
