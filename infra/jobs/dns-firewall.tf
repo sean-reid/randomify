@@ -4,6 +4,12 @@ locals {
   # The GuardDuty agent sidecar image is hosted in an AWS-owned ECR account.
   guardduty_agent_account = "733349766148"
 
+  # Every task pulls the pipeline image and the GuardDuty agent sidecar.
+  task_image_repositories = [
+    aws_ecr_repository.pipeline.arn,
+    "arn:aws:ecr:${local.region}:${local.guardduty_agent_account}:repository/aws-guardduty-agent-fargate",
+  ]
+
   allowed_domains = [
     "data.metabrainz.org",
     "api.deezer.com",
