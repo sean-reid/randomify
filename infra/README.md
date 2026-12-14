@@ -38,3 +38,35 @@ Names follow `/randomify/<environment>/<job>/<healthcheck-url|ntfy-topic>` and `
 ## DNS firewall
 
 The catch-all rule starts as ALERT, so names outside the allow list are logged to `/randomify/jobs/dns-queries` and still resolve. After a few job runs, read that log group. When it shows nothing unexpected, set `dns_catch_all_action = "BLOCK"` and apply.
+
+## Suspected compromise
+
+Work in this order: the first two steps take a minute and stop anything new from running, the rest can follow.
+
+1. Stop the jobs. Apply with no schedules enabled, then stop whatever is still running:
+
+   ```sh
+   tofu apply -var-file=<tfvars> -var image_digest=<digest> -var 'enabled_jobs=[]'
+   for t in $(aws ecs list-tasks --cluster randomify-jobs --query taskArns --output text); do
+     aws ecs stop-task --cluster randomify-jobs --task "$t" --reason incident >/dev/null
+   done
+   ```
+
+2. Lock out GitHub. An inline deny on each GitHub role also stops sessions already issued:
+
+   ```sh
+   for r in randomify-github-push randomify-github-migrate-{dev,staging,production}; do
+     aws iam put-role-policy --role-name "$r" --policy-name incident-lockout \
+       --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}'
+   done
+   ```
+
+   Then revoke the repository's `CLOUDFLARE_API_TOKEN` and `RELEASE_PLEASE_TOKEN` at their source.
+
+3. Rotate every Neon password. For each environment, run `bin/rotate-neon-role <environment> <role>` for refresh, resolve, weights and thumbs, and `bin/rotate-neon-role <environment> api --out <file>` followed by the Hyperdrive update it prints. Reset `neondb_owner` in the Neon console, then write the new URL to `/randomify/<environment>/owner/database-url` as under "Setting a secret" and to `data/musicbrainz/<environment>.env`. Replace the Neon API key in the Keychain item `randomify-neon-api` last.
+
+4. Find out what happened. GuardDuty findings and the organization CloudTrail live in the log-archive account (`--profile randomify-logs-readonly`); the trail writes to `randomify-org-cloudtrail-341341094082-us-west-2-an`. VPC flow logs are in `randomify-jobs-flow-logs-559650868504-us-west-2`, and DNS queries in `/randomify/jobs/dns-queries`.
+
+5. If data changed, restore the affected Neon branch to a time before the event. Neon keeps seven days of history.
+
+6. Recover. Delete each `incident-lockout` policy with `aws iam delete-role-policy`, release from a commit you've reviewed so the deploy rolls a fresh image out to the jobs, then apply with the usual `enabled_jobs`.
