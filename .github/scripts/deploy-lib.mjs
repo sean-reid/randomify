@@ -41,18 +41,33 @@ export function withImage(taskDefinition, image, container) {
   return input;
 }
 
-export async function registerWithImage(aws, family, image, container) {
-  const current = (await aws(['ecs', 'describe-task-definition', '--task-definition', family]))
-    .taskDefinition;
+export async function revisionWithImage(aws, family, image, container) {
+  const { taskDefinition, tags } = await aws([
+    'ecs',
+    'describe-task-definition',
+    '--task-definition',
+    family,
+    '--include',
+    'TAGS',
+  ]);
+  const input = withImage(taskDefinition, image, container);
+  return tags?.length ? { ...input, tags } : input;
+}
+
+export async function register(aws, input) {
   const dir = await mkdtemp(join(tmpdir(), 'task-definition-'));
   try {
     const file = join(dir, 'task-definition.json');
-    await writeFile(file, JSON.stringify(withImage(current, image, container)));
+    await writeFile(file, JSON.stringify(input));
     return (await aws(['ecs', 'register-task-definition', '--cli-input-json', `file://${file}`]))
       .taskDefinition;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+export async function registerWithImage(aws, family, image, container) {
+  return register(aws, await revisionWithImage(aws, family, image, container));
 }
 
 export async function awsCli(args) {

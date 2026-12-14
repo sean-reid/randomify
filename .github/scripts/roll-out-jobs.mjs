@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { awsCli, registerWithImage, required } from './deploy-lib.mjs';
+import { awsCli, register, required, revisionWithImage } from './deploy-lib.mjs';
 
 export const CONTAINER = 'job';
 
@@ -9,8 +9,12 @@ export async function rollOutJobs({ aws, environment, image, log }) {
   const { Parameter } = await aws(['ssm', 'get-parameter', '--name', familiesParameter]);
   const families = (Parameter?.Value ?? '').split(',').filter(Boolean);
   if (families.length === 0) throw new Error(`${familiesParameter} lists no job families`);
-  for (const family of families) {
-    const registered = await registerWithImage(aws, family, image, CONTAINER);
+  // Every family is read and checked before any is registered, so a bad one leaves all of them alone.
+  const inputs = [];
+  for (const family of families)
+    inputs.push(await revisionWithImage(aws, family, image, CONTAINER));
+  for (const input of inputs) {
+    const registered = await register(aws, input);
     log(`registered ${registered.taskDefinitionArn}`);
   }
   // Written last, so the parameter only ever names an image every family already runs.

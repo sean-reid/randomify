@@ -11,7 +11,9 @@ const run = promisify(execFile);
 const script = fileURLToPath(new URL('./roll-out-jobs.mjs', import.meta.url));
 const image = 'example/repo@sha256:new';
 
+const tags = [{ key: 'project', value: 'randomify' }];
 const definition = (family) => ({
+  tags,
   taskDefinition: {
     taskDefinitionArn: `arn:aws:ecs:us-west-2:111122223333:task-definition/${family}:7`,
     revision: 7,
@@ -83,6 +85,9 @@ test('every listed family gets a revision with the image, then the parameter rec
     families.map((family) => [family, image]),
   );
   assert.equal('revision' in registrations[0], false);
+  assert.deepEqual(registrations[0].tags, tags);
+  const describe = calls.find((c) => c[1] === 'describe-task-definition');
+  assert.equal(describe[describe.indexOf('--include') + 1], 'TAGS');
   const getParameter = calls.find((c) => c[1] === 'get-parameter');
   assert.equal(
     getParameter[getParameter.indexOf('--name') + 1],
@@ -109,12 +114,12 @@ test('a failed registration fails the run and leaves the parameter alone', async
   );
 });
 
-test('a family without a job container fails before anything is registered', async () => {
-  const broken = definition(families[0]);
+test('a family without a job container fails before any family is registered', async () => {
+  const broken = definition(families[1]);
   broken.taskDefinition.containerDefinitions[0].name = 'other';
   const { code, stdout, calls } = await runCli({
-    'ssm get-parameter': [{ Parameter: { Value: families[0] } }],
-    'ecs describe-task-definition': [broken],
+    'ssm get-parameter': [{ Parameter: { Value: families.join(',') } }],
+    'ecs describe-task-definition': [definition(families[0]), broken],
   });
   assert.equal(code, 1);
   assert.match(stdout, /has no container named job/);
