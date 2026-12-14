@@ -126,5 +126,6 @@ jobs:
           IMAGE: ${{ inputs.image }}
           SUBNETS: ${{ vars.MIGRATE_SUBNET_IDS }}
           SECURITY_GROUP: ${{ vars.MIGRATE_SECURITY_GROUP_ID }}
-          DEADLINE_MS: '3000000'
+          # 40 minutes, plus two 5-minute waits on a held lock, stays inside the one-hour session.
+          DEADLINE_MS: '2400000'
         run: node .github/scripts/load-check.mjs

@@ -4,6 +4,8 @@ const RETRY_MS = Number(process.env.RETRY_MS) || 5_000;
 const POLL_ATTEMPTS = 4;
 const STOP_WAIT_MS = Number(process.env.STOP_WAIT_MS) || 2 * 60_000;
 const MISSING_GRACE_POLLS = 2;
+const LOG_READS = 5;
+const LOG_RETRY_MS = Number(process.env.LOG_RETRY_MS) || 10_000;
 
 // pending and fail are final answers about the task; stopped hands the exit code to the caller.
 export function taskState(response, container, poll = Infinity) {
@@ -62,6 +64,7 @@ export async function readLog(aws, taskDefinition, taskArn, container) {
 /**
  * Runs one task, waits for it to stop, prints its log, and lets judgeExit turn the container's
  * exit code and log into a verdict. A task still running at the deadline is stopped and fails.
+ * logComplete says whether the log holds everything judgeExit needs, since CloudWatch can lag the stop.
  */
 export async function runTask({
   aws,
@@ -71,6 +74,7 @@ export async function runTask({
   subnets,
   securityGroup,
   judgeExit,
+  logComplete = () => true,
   stopReason,
   sleep,
   log,
@@ -142,12 +146,16 @@ export async function runTask({
     await sleep(POLL_MS);
   }
   let text = '';
-  try {
-    text = await readLog(aws, taskDefinition, taskArn, container);
-    log(text);
-  } catch (error) {
-    log(`could not read the task log: ${error.message}`);
+  for (let read = 1; ; read++) {
+    try {
+      text = await readLog(aws, taskDefinition, taskArn, container);
+    } catch (error) {
+      log(`could not read the task log: ${error.message}`);
+    }
+    if (state.outcome !== 'stopped' || logComplete(text) || read >= LOG_READS) break;
+    await sleep(LOG_RETRY_MS);
   }
+  log(text);
   return state.outcome === 'stopped' ? judgeExit(state.exitCode, state.reason, text) : state;
 }
 

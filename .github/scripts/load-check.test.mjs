@@ -74,15 +74,25 @@ const stopped = (exitCode) => ({
   failures: [],
 });
 
-async function runCli({ definition = taskDefinition, exitCode = 0, log = line('done', 0) } = {}) {
+const logRead = (...messages) => [
+  { events: messages.map((message) => ({ message })), nextForwardToken: 'f/1' },
+  { events: [], nextForwardToken: 'f/1' },
+];
+
+async function runCli({
+  definition = taskDefinition,
+  exitCode = 0,
+  log = line('done', 0),
+  responses = {},
+  env = {},
+} = {}) {
   const dir = await stubAws({
     'ecs describe-task-definition': [{ taskDefinition: definition }],
     'ecs run-task': [{ tasks: [{ taskArn }], failures: [] }],
     'ecs describe-tasks': [running, stopped(exitCode)],
-    'logs get-log-events': [
-      { events: [{ message: 'loading' }, { message: log }], nextForwardToken: 'f/1' },
-      { events: [], nextForwardToken: 'f/1' },
-    ],
+    'ecs stop-task': [{ __repeat: true }],
+    'logs get-log-events': logRead('loading', log),
+    ...responses,
   });
   const result = await run(process.execPath, [script], {
     env: {
@@ -94,6 +104,10 @@ async function runCli({ definition = taskDefinition, exitCode = 0, log = line('d
       SECURITY_GROUP: 'sg-1',
       POLL_MS: '10',
       RETRY_MS: '5',
+      LOG_RETRY_MS: '5',
+      SKIP_WAIT_MS: '5',
+      STOP_WAIT_MS: '50',
+      ...env,
     },
   }).then(
     ({ stdout }) => ({ code: 0, stdout }),
@@ -122,12 +136,6 @@ test('the CLI runs the latest load revision and passes on a done load', async ()
   );
 });
 
-test('the CLI fails a skipped load', async () => {
-  const { code, stdout } = await runCli({ log: line('skipped', 0) });
-  assert.equal(code, 1);
-  assert.match(stdout, /::error title=load::another load held the lock/);
-});
-
 test('the CLI fails a failed load', async () => {
   const { code, stdout } = await runCli({ exitCode: 75, log: line('lock_lost', 75) });
   assert.equal(code, 1);
@@ -148,4 +156,78 @@ test('the CLI refuses a revision that does not run the release image', async () 
     calls.some((c) => c[1] === 'run-task'),
     false,
   );
+});
+
+test('the CLI waits for a summary line that reaches the log late', async () => {
+  const { code, calls } = await runCli({
+    responses: {
+      'logs get-log-events': [...logRead('loading'), ...logRead('loading', line('done', 0))],
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.filter((c) => c[0] === 'logs').length, 4);
+});
+
+test('the CLI fails a clean exit whose log never shows a summary', async () => {
+  const { code, stdout, calls } = await runCli({
+    responses: { 'logs get-log-events': [{ events: [{ message: 'loading' }], __repeat: true }] },
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /log has no summary line/);
+  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 1);
+});
+
+test('the CLI tries again after a held lock and passes once the load runs', async () => {
+  const { code, calls } = await runCli({
+    responses: {
+      'ecs run-task': [
+        { tasks: [{ taskArn }], failures: [] },
+        { tasks: [{ taskArn }], failures: [] },
+      ],
+      'ecs describe-tasks': [running, stopped(0), running, stopped(0)],
+      'logs get-log-events': [...logRead(line('skipped', 0)), ...logRead(line('done', 0))],
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 2);
+});
+
+test('the CLI gives up after three held locks', async () => {
+  const { code, stdout, calls } = await runCli({
+    responses: {
+      'ecs run-task': [{ tasks: [{ taskArn }], failures: [], __repeat: true }],
+      'ecs describe-tasks': [running, stopped(0), running, stopped(0), running, stopped(0)],
+      'logs get-log-events': [{ events: [{ message: line('skipped', 0) }], __repeat: true }],
+    },
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /held the lock/);
+  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 3);
+});
+
+test('the CLI stops a load still running at the deadline', async () => {
+  const { code, stdout, calls } = await runCli({
+    env: { DEADLINE_MS: '1' },
+    responses: {
+      'ecs describe-tasks': [{ ...running, __repeat: true }],
+      'after stop-task': [{ ...stopped(143), __repeat: true }],
+    },
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /still running at the .* deadline and it was stopped/);
+  const stop = calls.find((c) => c[1] === 'stop-task');
+  assert.equal(stop[stop.indexOf('--reason') + 1], 'load check');
+});
+
+test('only the staging deploy in a release runs the load, after the smoke check', async () => {
+  const release = await readFile(new URL('../workflows/release.yml', import.meta.url), 'utf8');
+  const deploy = await readFile(new URL('../workflows/deploy-env.yml', import.meta.url), 'utf8');
+  assert.equal(release.match(/check_load: true/g)?.length, 1);
+  assert.ok(release.indexOf('check_load: true') < release.indexOf('\n  production:'));
+  assert.match(release, /production:\n {4}needs: \[staging, image\]/);
+  assert.ok(
+    deploy.indexOf('Smoke check the live API') < deploy.indexOf('Run the load on the new image'),
+  );
+  const deadline = Number(deploy.match(/DEADLINE_MS: '(\d+)'/)[1]);
+  assert.ok(deadline + 2 * 5 * 60_000 + 2 * 60_000 < 60 * 60_000);
 });

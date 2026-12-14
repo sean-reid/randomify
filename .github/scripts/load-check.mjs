@@ -17,11 +17,21 @@ export function summary(text) {
   return null;
 }
 
+const SKIP_RETRIES = 2;
+const SKIP_WAIT_MS = Number(process.env.SKIP_WAIT_MS) || 5 * 60_000;
+
 export function judgeExit(exitCode, reason, text = '') {
   const outcome = summary(text)?.outcome;
+  if (exitCode === 0 && !outcome) {
+    return { outcome: 'fail', message: 'load exited 0 but its log has no summary line' };
+  }
   if (exitCode === 0 && outcome === 'done') return { outcome: 'pass', message: 'load finished' };
   if (outcome === 'skipped') {
-    return { outcome: 'fail', message: 'another load held the lock, so this image was not tried' };
+    return {
+      outcome: 'fail',
+      skipped: true,
+      message: 'another load held the lock, so this image was not tried',
+    };
   }
   const detail = [outcome && `outcome ${outcome}`, reason].filter(Boolean).join(', ');
   return { outcome: 'fail', message: `load exited ${exitCode}${detail ? ` (${detail})` : ''}` };
@@ -52,20 +62,26 @@ export async function checkLoad({
       message: `${taskDefinition.taskDefinitionArn} runs ${actual ?? 'no job container'}, not ${image}`,
     };
   }
-  log(`running ${taskDefinition.taskDefinitionArn}`);
-  return runTask({
-    aws,
-    cluster,
-    taskDefinition,
-    container: CONTAINER,
-    subnets,
-    securityGroup,
-    judgeExit,
-    stopReason: 'load check',
-    sleep,
-    log,
-    now,
-  });
+  for (let attempt = 0; ; attempt++) {
+    log(`running ${taskDefinition.taskDefinitionArn}`);
+    const verdict = await runTask({
+      aws,
+      cluster,
+      taskDefinition,
+      container: CONTAINER,
+      subnets,
+      securityGroup,
+      judgeExit,
+      logComplete: (text) => summary(text) !== null,
+      stopReason: 'load check',
+      sleep,
+      log,
+      now,
+    });
+    if (!verdict.skipped || attempt >= SKIP_RETRIES) return verdict;
+    log(`${verdict.message}; trying again in ${SKIP_WAIT_MS / 60_000} minutes`);
+    await sleep(SKIP_WAIT_MS);
+  }
 }
 
 async function main() {
