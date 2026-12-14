@@ -127,6 +127,12 @@ data "aws_iam_policy_document" "github_migrate" {
   }
 
   statement {
+    sid       = "ReadRevisionTags"
+    actions   = ["ecs:ListTagsForResource"]
+    resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task-definition/randomify-${each.key}-*"]
+  }
+
+  statement {
     sid       = "TagRevisions"
     actions   = ["ecs:TagResource"]
     resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task-definition/randomify-${each.key}-*"]
