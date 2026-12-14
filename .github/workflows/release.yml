@@ -2,8 +2,8 @@ name: Release
 
 # Conventional commits on dev feed a release PR. Merging it tags the version and
 # publishes the GitHub Release, then this same run deploys that commit to
-# staging, smoke-checks it, and deploys production behind the environment's
-# approval gate.
+# staging, smoke-checks it, runs the staging load on its image, and deploys
+# production behind the environment's approval gate.
 on:
   push:
     branches: [dev]
@@ -50,6 +50,7 @@ jobs:
       wrangler_env: staging
       api_host: api.staging.randomify.net
       image: ${{ needs.image.outputs.image }}
+      check_load: true
 
   production:
     needs: [staging, image]

@@ -9,7 +9,8 @@ release-please watches `dev` and keeps a release PR open that bumps the version
 and writes the changelog from the conventional commits since the last release.
 Merging that PR is the release: the run tags `vX.Y.Z`, publishes the GitHub
 Release, deploys that commit to staging, checks its `/health` reports the same
-commit, then deploys production behind the production environment's approval.
+commit, runs the staging load on the new pipeline image, then deploys production
+behind the production environment's approval.
 
 There is nothing to promote by hand. To ship, merge the release PR. To hold
 production back, leave it open.

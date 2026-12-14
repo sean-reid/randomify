@@ -214,3 +214,33 @@ run "job_image" {
     error_message = "a schedule pins a task definition revision, so a deploy's new revision would never run"
   }
 }
+
+run "load_check" {
+  command = plan
+
+  assert {
+    condition = jsonencode({
+      for environment, document in data.aws_iam_policy_document.github_migrate : environment => sort(
+        flatten([for statement in document.statement : statement.resources if statement.sid == "RunLoad"])
+      )
+      }) == jsonencode({
+      dev        = ["${local.job_family_arns["dev-load"]}:*"]
+      staging    = ["${local.job_family_arns["staging-load"]}:*"]
+      production = []
+    })
+    error_message = "a deploy role cannot run exactly its own environment's load"
+  }
+
+  assert {
+    condition = jsonencode({
+      for environment, document in data.aws_iam_policy_document.github_migrate : environment => sort(
+        flatten([for statement in document.statement : statement.resources if statement.sid == "ReadLoadLog"])
+      )
+      }) == jsonencode({
+      dev        = ["${aws_cloudwatch_log_group.job["dev-load"].arn}:*"]
+      staging    = ["${aws_cloudwatch_log_group.job["staging-load"].arn}:*"]
+      production = []
+    })
+    error_message = "a deploy role cannot read exactly its own environment's load log"
+  }
+}

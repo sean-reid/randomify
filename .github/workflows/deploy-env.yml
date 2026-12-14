@@ -1,7 +1,8 @@
 name: Deploy environment
 
 # Reusable deploy of one environment: the schema migration, the jobs' image, the API Worker,
-# the web Worker, then a smoke check that the live /health reports the commit just deployed.
+# the web Worker, a smoke check that the live /health reports the commit just deployed, and,
+# when asked, a load on the new image.
 on:
   workflow_call:
     inputs:
@@ -21,6 +22,11 @@ on:
         description: Pipeline image to migrate with and run the jobs on, as repository@sha256:<digest>
         required: true
         type: string
+      check_load:
+        description: Run the environment's load on the new image and fail unless it finishes
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -107,3 +113,19 @@ jobs:
           done
           echo "$HEALTH_URL did not report status ok for release $EXPECTED"
           exit 1
+      # The deploy's first session may be close to its hour by now.
+      - if: inputs.check_load
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_MIGRATE_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Run the load on the new image
+        if: inputs.check_load
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE: ${{ inputs.image }}
+          SUBNETS: ${{ vars.MIGRATE_SUBNET_IDS }}
+          SECURITY_GROUP: ${{ vars.MIGRATE_SECURITY_GROUP_ID }}
+          # The whole check, retries included, ends inside the one-hour session.
+          BUDGET_MS: '3000000'
+        run: node .github/scripts/load-check.mjs
