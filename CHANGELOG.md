@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/sean-reid/randomify/compare/v0.10.0...v0.11.0) (2026-12-14)
+
+
+### Features
+
+* **ci:** roll each release's image out to the jobs ([#202](https://github.com/sean-reid/randomify/issues/202)) ([1be65c1](https://github.com/sean-reid/randomify/commit/1be65c17470389b383bcb1f9fb5a60491f37a750))
+* **ci:** run the staging load on each release's image before production ([#206](https://github.com/sean-reid/randomify/issues/206)) ([d574725](https://github.com/sean-reid/randomify/commit/d5747254e1dbc53941e979547300c35335b0e52e))
+
+
+### Bug Fixes
+
+* **infra:** let the migrate tasks pull the GuardDuty agent ([#201](https://github.com/sean-reid/randomify/issues/201)) ([35d6623](https://github.com/sean-reid/randomify/commit/35d6623a3938efa8a52da09201b7432c977bf95d))
+
 ## [0.10.0](https://github.com/sean-reid/randomify/compare/v0.9.0...v0.10.0) (2026-12-14)
 
 
