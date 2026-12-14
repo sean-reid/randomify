@@ -115,18 +115,31 @@ data "aws_iam_policy_document" "github_migrate" {
   }
 
   statement {
-    sid     = "PassMigrateRoles"
+    sid     = "PassTaskRoles"
     actions = ["iam:PassRole"]
-    resources = [
-      aws_iam_role.migrate_execution[each.key].arn,
-      aws_iam_role.migrate_task[each.key].arn,
-    ]
+    resources = concat(
+      [aws_iam_role.migrate_execution[each.key].arn, aws_iam_role.migrate_task[each.key].arn],
+      [for key, job in local.jobs : aws_iam_role.execution[key].arn if job.environment == each.key],
+      [for key, job in local.scratch_jobs : aws_iam_role.task[key].arn if job.environment == each.key],
+    )
 
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
       values   = ["ecs-tasks.amazonaws.com"]
     }
+  }
+
+  statement {
+    sid       = "ReadJobFamilies"
+    actions   = ["ssm:GetParameter"]
+    resources = [aws_ssm_parameter.job_families[each.key].arn]
+  }
+
+  statement {
+    sid       = "RecordJobImage"
+    actions   = ["ssm:PutParameter"]
+    resources = [aws_ssm_parameter.pipeline_image[each.key].arn]
   }
 }
 

@@ -25,7 +25,7 @@ locals {
 
   pipeline_steps = {
     for key in local.pipeline_jobs : key => {
-      task_definition_arn = aws_ecs_task_definition.job[key].arn
+      task_definition_arn = aws_ecs_task_definition.job[key].arn_without_revision
       timeout_seconds     = local.jobs[key].cap_seconds + local.pipeline_headroom
       capacity_provider   = local.jobs[key].spot ? "FARGATE_SPOT" : "FARGATE"
     }
@@ -77,7 +77,7 @@ data "aws_iam_policy_document" "pipeline" {
   statement {
     sid       = "RunPipelineTasks"
     actions   = ["ecs:RunTask"]
-    resources = [for key in local.pipeline_jobs : "${aws_ecs_task_definition.job[key].arn_without_revision}:*"]
+    resources = flatten([for key in local.pipeline_jobs : [aws_ecs_task_definition.job[key].arn_without_revision, "${aws_ecs_task_definition.job[key].arn_without_revision}:*"]])
 
     condition {
       test     = "ArnEquals"

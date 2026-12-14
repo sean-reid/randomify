@@ -18,7 +18,7 @@ The bootstrap state stays local and is not backed up. If it is lost, run `tofu i
 
 ## Applying the jobs root
 
-- `image_digest` is the `sha256:` digest of the image in the ECR repository. It has no default.
+- `image_digest` is the `sha256:` digest of an image in the ECR repository. It has no default, and it only seeds each environment's image on the first apply; after that, each deploy rolls its release image out to the jobs.
 - `alert_email` receives the alerts. Pass it with `-var` or a gitignored `*.tfvars` file, never commit it. SNS emails a confirmation link once; the subscription stays pending until you click it.
 - `enabled_jobs` is the set of job keys whose schedules run, for example `-var 'enabled_jobs=["production-thumbs"]'`. Every schedule is created disabled, so cutover enables one job at a time.
 

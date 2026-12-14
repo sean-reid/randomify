@@ -37,7 +37,7 @@ resource "aws_ecs_task_definition" "job" {
 
   container_definitions = jsonencode([{
     name                   = "job"
-    image                  = "${aws_ecr_repository.pipeline.repository_url}@${var.image_digest}"
+    image                  = aws_ssm_parameter.pipeline_image[each.value.environment].insecure_value
     command                = ["dist/run/job.js", each.value.job]
     essential              = true
     memory                 = each.value.memory

@@ -127,7 +127,7 @@ resource "aws_ecs_task_definition" "migrate" {
 
   container_definitions = jsonencode([{
     name                   = "migrate"
-    image                  = "${aws_ecr_repository.pipeline.repository_url}@${var.image_digest}"
+    image                  = aws_ssm_parameter.pipeline_image[each.key].insecure_value
     command                = ["dist/run/migrate.js"]
     essential              = true
     user                   = "65532"
