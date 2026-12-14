@@ -10,7 +10,7 @@ variable "dns_catch_all_action" {
 }
 
 variable "image_digest" {
-  description = "Digest of the pipeline image in ECR that every job runs, as sha256:<64 hex>."
+  description = "Digest of the pipeline image in ECR, as sha256:<64 hex>. Seeds each environment's pipeline-image parameter when it is created; deploys own it after that."
   type        = string
 
   validation {

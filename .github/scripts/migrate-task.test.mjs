@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,8 +11,9 @@ import {
   judge,
   migrateEnvironment,
   readLog,
-  withImage,
 } from './migrate-task.mjs';
+import { stubAws } from './aws-stub.mjs';
+import { withImage } from './deploy-lib.mjs';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('./migrate-task.mjs', import.meta.url));
@@ -135,7 +135,7 @@ test('a stopped task without the migrate container fails', () => {
 });
 
 test('withImage swaps only the migrate image and drops read-only fields', () => {
-  const input = withImage(taskDefinition, 'example/repo@sha256:new');
+  const input = withImage(taskDefinition, 'example/repo@sha256:new', 'migrate');
   assert.equal(input.containerDefinitions[0].image, 'example/repo@sha256:new');
   assert.deepEqual(input.containerDefinitions[0].command, ['dist/run/migrate.js']);
   for (const key of [
@@ -155,7 +155,8 @@ test('withImage swaps only the migrate image and drops read-only fields', () => 
 
 test('withImage refuses a definition without the migrate container', () => {
   assert.throws(
-    () => withImage({ ...taskDefinition, containerDefinitions: [{ name: 'other' }] }, 'x'),
+    () =>
+      withImage({ ...taskDefinition, containerDefinitions: [{ name: 'other' }] }, 'x', 'migrate'),
     /no container named migrate/,
   );
 });
@@ -178,35 +179,6 @@ test('readLog follows pages and builds the awslogs stream name', async () => {
   );
   assert.equal(calls[1][calls[1].indexOf('--next-token') + 1], 'f/1');
 });
-
-async function stubAws(responses) {
-  const dir = await mkdtemp(join(tmpdir(), 'aws-stub-'));
-  await writeFile(join(dir, 'responses.json'), JSON.stringify(responses));
-  await writeFile(
-    join(dir, 'aws'),
-    `#!/usr/bin/env node
-const fs = require('node:fs');
-const dir = ${JSON.stringify(dir)};
-const args = process.argv.slice(2);
-fs.appendFileSync(dir + '/calls.log', JSON.stringify(args) + '\\n');
-const input = args.find((arg) => arg.startsWith('file://'));
-if (input) fs.copyFileSync(input.slice(7), dir + '/registered.json');
-let key = args[0] + ' ' + args[1];
-const queue = JSON.parse(fs.readFileSync(dir + '/responses.json', 'utf8'));
-if (key === 'ecs describe-tasks' && queue['after stop-task'] && fs.readFileSync(dir + '/calls.log', 'utf8').includes('"stop-task"')) key = 'after stop-task';
-const list = queue[key] || [];
-const next = list.length > 1 || !list[0]?.__repeat ? list.shift() : list[0];
-fs.writeFileSync(dir + '/responses.json', JSON.stringify(queue));
-if (next?.__error) {
-  console.error(next.__error);
-  process.exit(255);
-}
-console.log(JSON.stringify(next ?? {}));
-`,
-  );
-  await chmod(join(dir, 'aws'), 0o755);
-  return dir;
-}
 
 const registeredRevision = {
   ...taskDefinition,
@@ -248,8 +220,8 @@ async function runCli(polls, extra = {}, env = {}) {
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
-  const registered = await readFile(join(dir, 'registered.json'), 'utf8').then(
-    JSON.parse,
+  const registered = await readFile(join(dir, 'registered.jsonl'), 'utf8').then(
+    (text) => JSON.parse(text.trim().split('\n').at(-1)),
     () => null,
   );
   return { ...result, calls, registered };

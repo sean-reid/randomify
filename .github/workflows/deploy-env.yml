@@ -1,7 +1,7 @@
 name: Deploy environment
 
-# Reusable deploy of one environment: the schema migration, the API Worker, the web Worker,
-# then a smoke check that the live /health reports the commit just deployed.
+# Reusable deploy of one environment: the schema migration, the jobs' image, the API Worker,
+# the web Worker, then a smoke check that the live /health reports the commit just deployed.
 on:
   workflow_call:
     inputs:
@@ -18,7 +18,7 @@ on:
         required: true
         type: string
       image:
-        description: Pipeline image to migrate with, as repository@sha256:<digest>
+        description: Pipeline image to migrate with and run the jobs on, as repository@sha256:<digest>
         required: true
         type: string
 
@@ -58,6 +58,11 @@ jobs:
           SUBNETS: ${{ vars.MIGRATE_SUBNET_IDS }}
           SECURITY_GROUP: ${{ vars.MIGRATE_SECURITY_GROUP_ID }}
         run: node .github/scripts/migrate-task.mjs
+      - name: Roll the image out to the jobs
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE: ${{ inputs.image }}
+        run: node .github/scripts/roll-out-jobs.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @randomify/shared build
       - name: Deploy API Worker

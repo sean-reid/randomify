@@ -45,7 +45,7 @@ data "aws_iam_policy_document" "scheduler_jobs" {
   statement {
     sid       = "RunJobTasks"
     actions   = ["ecs:RunTask"]
-    resources = [for task in aws_ecs_task_definition.job : "${task.arn_without_revision}:*"]
+    resources = flatten([for arn in values(local.job_family_arns) : [arn, "${arn}:*"]])
 
     condition {
       test     = "ArnEquals"
@@ -129,7 +129,7 @@ resource "aws_scheduler_schedule" "job" {
     }
 
     ecs_parameters {
-      task_definition_arn = aws_ecs_task_definition.job[each.key].arn
+      task_definition_arn = local.job_family_arns[each.key]
       task_count          = 1
       platform_version    = "LATEST"
 
