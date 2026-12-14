@@ -33,7 +33,7 @@ read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type 
   --value file:///dev/stdin; unset VALUE
 ```
 
-Names follow `/randomify/<environment>/<job>/<healthcheck-url|ntfy-topic>` and `/randomify/<environment>/<role>/database-url`, where the role is the job's own, or each of refresh, resolve, weights and thumbs for a load. `tofu output secret_parameter_names` lists them.
+Names follow `/randomify/<environment>/<job>/<healthcheck-url|ntfy-topic>` and `/randomify/<environment>/<role>/database-url`, where the role is the job's own, or each of refresh, resolve, weights and thumbs for a load. `tofu output secret_parameter_names` lists them; it leaves out `/randomify/<environment>/owner/database-url`, which migrate reads.
 
 ## DNS firewall
 
@@ -43,7 +43,7 @@ The catch-all rule starts as ALERT, so names outside the allow list are logged t
 
 Steps 1 and 2 stop anything a leaked credential could use; do them first, in order. The commands assume bash or zsh with `AWS_PROFILE=randomify-prod-admin`.
 
-1. Lock out every role that starts tasks or deploys. An inline deny also stops sessions already issued, and blocks schedules, the production chain and deploys until step 7:
+1. Lock out every role that starts tasks or deploys. An inline deny also stops sessions already issued, and blocks schedules, the production chain and deploys until step 7. Scheduled runs are dropped silently while the scheduler role is locked, since it also writes the dead-letter queues, and each policy change raises an expected IAM change alert:
 
    ```sh
    for r in randomify-job-scheduler randomify-production-pipeline randomify-github-push \
@@ -81,16 +81,18 @@ Steps 1 and 2 stop anything a leaked credential could use; do them first, in ord
 
 4. Find out what happened. GuardDuty findings and the organization CloudTrail live in the log-archive account (`--profile randomify-logs-readonly`); the trail writes to `randomify-org-cloudtrail-341341094082-us-west-2-an`. VPC flow logs are in `randomify-jobs-flow-logs-559650868504-us-west-2`, and DNS queries in `/randomify/jobs/dns-queries`.
 
-5. Look for what a leaked deploy role could leave behind. It can register task definitions and write `/randomify/<environment>/pipeline-image`, every job runs its family's latest revision, and the next deploy copies that revision with only the image swapped. Deregister any revision that no deploy or apply of yours registered, and check the image parameter and the ECR images pushed since the event. This lists the newest revisions of every family:
+5. Look for what a leaked deploy role could leave behind. It can register task definitions and write `/randomify/<environment>/pipeline-image`, every job runs its family's latest revision, and the next deploy copies that revision with only the image swapped. Deregister every revision registered since the event that no deploy or apply of yours made, and check the image parameter and the ECR images pushed since then. This lists every active revision with who registered it and when:
 
    ```sh
    for f in $(aws ecs list-task-definition-families --family-prefix randomify- --status ACTIVE \
      --query families --output text); do
-     aws ecs list-task-definitions --family-prefix "$f" --sort DESC --max-items 3 \
-       --query taskDefinitionArns --output text
+     for d in $(aws ecs list-task-definitions --family-prefix "$f" --query taskDefinitionArns --output text); do
+       aws ecs describe-task-definition --task-definition "$d" \
+         --query '[taskDefinition.taskDefinitionArn,taskDefinition.registeredAt,taskDefinition.registeredBy]' --output text
+     done
    done
    ```
 
 6. If data changed, restore the affected Neon branch to a time before the event. Neon keeps seven days of history.
 
-7. Recover. Delete the lockout from the four GitHub roles with `aws iam delete-role-policy --role-name <role> --policy-name incident-lockout`, release from a commit you've reviewed so each environment gets fresh revisions, then delete it from `randomify-job-scheduler` and `randomify-production-pipeline`.
+7. Recover. Store new Cloudflare and release-please tokens as repository secrets, and make sure every environment's `owner/database-url` holds the password from step 3, or the release's migrate fails. Delete the lockout from the four GitHub roles with `aws iam delete-role-policy --role-name <role> --policy-name incident-lockout`, release from a commit you've reviewed so each environment gets fresh revisions, then wait two hours for queued schedule retries to expire before deleting it from `randomify-job-scheduler` and `randomify-production-pipeline`.
