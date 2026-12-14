@@ -1,11 +1,5 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-
-const run = promisify(execFile);
+import { awsCli, registerWithImage, required } from './deploy-lib.mjs';
 
 export const EXIT_INDEX_FAILED = 3;
 export const EXIT_ROLES_FAILED = 4;
@@ -17,41 +11,6 @@ const RETRY_MS = Number(process.env.RETRY_MS) || 5_000;
 const POLL_ATTEMPTS = 4;
 const STOP_WAIT_MS = Number(process.env.STOP_WAIT_MS) || 2 * 60_000;
 const MISSING_GRACE_POLLS = 2;
-
-const REGISTER_KEYS = [
-  'family',
-  'taskRoleArn',
-  'executionRoleArn',
-  'networkMode',
-  'containerDefinitions',
-  'volumes',
-  'placementConstraints',
-  'requiresCompatibilities',
-  'cpu',
-  'memory',
-  'pidMode',
-  'ipcMode',
-  'proxyConfiguration',
-  'inferenceAccelerators',
-  'ephemeralStorage',
-  'runtimePlatform',
-];
-
-export function withImage(taskDefinition, image) {
-  const input = Object.fromEntries(
-    REGISTER_KEYS.filter((key) => taskDefinition[key] !== undefined).map((key) => [
-      key,
-      taskDefinition[key],
-    ]),
-  );
-  if (!input.containerDefinitions.some((container) => container.name === CONTAINER)) {
-    throw new Error(`${taskDefinition.family} has no container named ${CONTAINER}`);
-  }
-  input.containerDefinitions = input.containerDefinitions.map((container) =>
-    container.name === CONTAINER ? { ...container, image } : container,
-  );
-  return input;
-}
 
 export function judge(response, poll = Infinity) {
   const failure = response.failures?.[0];
@@ -96,13 +55,6 @@ export function judge(response, poll = Infinity) {
   };
 }
 
-export async function awsCli(args) {
-  const { stdout } = await run('aws', [...args, '--output', 'json'], {
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  return stdout.trim() ? JSON.parse(stdout) : {};
-}
-
 export async function readLog(aws, taskDefinition, taskArn) {
   const container = taskDefinition.containerDefinitions.find((c) => c.name === CONTAINER);
   const options = container?.logConfiguration?.options;
@@ -139,19 +91,7 @@ export async function migrateEnvironment({
   now = Date.now,
 }) {
   const family = `randomify-${environment}-migrate`;
-  const current = (await aws(['ecs', 'describe-task-definition', '--task-definition', family]))
-    .taskDefinition;
-  const dir = await mkdtemp(join(tmpdir(), 'migrate-'));
-  let registered;
-  try {
-    const file = join(dir, 'task-definition.json');
-    await writeFile(file, JSON.stringify(withImage(current, image)));
-    registered = (
-      await aws(['ecs', 'register-task-definition', '--cli-input-json', `file://${file}`])
-    ).taskDefinition;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const registered = await registerWithImage(aws, family, image, CONTAINER);
   log(`registered ${registered.taskDefinitionArn}`);
 
   const network = JSON.stringify({
@@ -264,12 +204,6 @@ async function withRetries(call, sleep) {
       await sleep(RETRY_MS * attempt);
     }
   }
-}
-
-function required(name) {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
 }
 
 async function main() {
