@@ -27,26 +27,16 @@ jobs:
     outputs:
       relevant: ${{ steps.match.outputs.relevant }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
       - id: match
         env:
           GH_TOKEN: ${{ github.token }}
           PATTERN: ${{ inputs.pattern }}
           PR: ${{ github.event.pull_request.number }}
-        run: |
-          if [ -z "$PR" ]; then
-            echo relevant=true >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          rows=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
-            --jq '.[] | "\(.filename)\t\(.previous_filename // "")"')
-          listed=$(printf '%s\n' "$rows" | grep -c .)
-          files=$(printf '%s\n' "$rows" | tr '\t' '\n' | grep .)
-          changed=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .changed_files)
-          # The files endpoint stops at 3000, so a longer list is treated as touching everything.
-          if [ "$listed" -lt "$changed" ] || printf '%s\n' "$files" | grep -Eq "$PATTERN"; then
-            relevant=true
-          else
-            relevant=false
-          fi
-          echo "relevant=$relevant"
-          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+        # bash, unlike the default shell, sets pipefail, so a failed script fails the step.
+        shell: bash
+        run: .github/scripts/relevant.sh | tee -a "$GITHUB_OUTPUT"
