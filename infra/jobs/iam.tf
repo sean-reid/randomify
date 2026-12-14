@@ -37,10 +37,7 @@ data "aws_iam_policy_document" "execution" {
       "ecr:GetDownloadUrlForLayer",
       "ecr:BatchGetImage",
     ]
-    resources = [
-      aws_ecr_repository.pipeline.arn,
-      "arn:aws:ecr:${local.region}:${local.guardduty_agent_account}:repository/aws-guardduty-agent-fargate",
-    ]
+    resources = local.task_image_repositories
   }
 
   statement {

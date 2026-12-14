@@ -51,7 +51,7 @@ data "aws_iam_policy_document" "migrate_execution" {
       "ecr:GetDownloadUrlForLayer",
       "ecr:BatchGetImage",
     ]
-    resources = [aws_ecr_repository.pipeline.arn]
+    resources = local.task_image_repositories
   }
 
   statement {
