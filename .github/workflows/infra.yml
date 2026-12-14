@@ -31,7 +31,7 @@ jobs:
   validate:
     name: Format, validate, lint, scan
     needs: changes
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.relevant == 'true')
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.relevant == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
