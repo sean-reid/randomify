@@ -36,6 +36,8 @@ const cases = {
   'pnpm-lock.yaml': ['infra', 'image'],
   'pnpm-workspace.yaml': ['infra', 'image'],
   '.github/workflows/changes.yml': ['infra', 'image'],
+  '.github/scripts/relevant.sh': ['infra', 'image'],
+  '.github/scripts/migrate-task.mjs': [],
   '.github/workflows/infra.yml': ['infra'],
   '.github/workflows/pipeline-image.yml': ['image'],
   'apps/web/src/routes/+page.svelte': [],

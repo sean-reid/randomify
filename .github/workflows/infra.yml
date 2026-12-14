@@ -25,7 +25,7 @@ jobs:
       contents: read
       pull-requests: read
     with:
-      pattern: '^(infra/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(infra|changes)\.yml$)'
+      pattern: '^(infra/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(infra|changes)\.yml$|\.github/scripts/relevant\.sh$)'
 
   # A required check: skipped counts as passing, and a failed path check runs it anyway.
   validate:

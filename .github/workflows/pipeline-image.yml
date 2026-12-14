@@ -20,7 +20,7 @@ jobs:
       contents: read
       pull-requests: read
     with:
-      pattern: '^(pipeline/|packages/shared/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$|turbo\.json$|tsconfig\.base\.json$|\.dockerignore$|\.github/workflows/(pipeline-image|changes)\.yml$)'
+      pattern: '^(pipeline/|packages/shared/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$|turbo\.json$|tsconfig\.base\.json$|\.dockerignore$|\.github/workflows/(pipeline-image|changes)\.yml$|\.github/scripts/relevant\.sh$)'
 
   # A required check: skipped counts as passing, and a failed path check runs it anyway.
   image:
