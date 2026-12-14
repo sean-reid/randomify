@@ -10,12 +10,6 @@ on:
       - 'pnpm-workspace.yaml'
       - '.github/workflows/infra.yml'
   pull_request:
-    paths:
-      - 'infra/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.github/workflows/infra.yml'
 
 concurrency:
   group: infra-${{ github.ref }}
@@ -25,8 +19,19 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      pattern: '^(infra/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(infra|changes)\.yml$)'
+
+  # A required check: skipped counts as passing, and a failed path check runs it anyway.
   validate:
     name: Format, validate, lint, scan
+    needs: changes
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.relevant == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
