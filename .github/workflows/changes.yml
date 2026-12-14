@@ -1,0 +1,42 @@
+name: Changes
+
+# Tells a required check whether a pull request touches its paths, so the check can always
+# report instead of being filtered out of the run.
+on:
+  workflow_call:
+    inputs:
+      pattern:
+        description: Extended regex matched against each changed path; any match makes the run relevant
+        required: true
+        type: string
+    outputs:
+      relevant:
+        description: "'true' when the event is not a pull request or a changed path matches"
+        value: ${{ jobs.changes.outputs.relevant }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.match.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - id: match
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATTERN: ${{ inputs.pattern }}
+          PR: ${{ github.event.pull_request.number }}
+        # bash, unlike the default shell, sets pipefail, so a failed script fails the step.
+        shell: bash
+        run: .github/scripts/relevant.sh | tee -a "$GITHUB_OUTPUT"

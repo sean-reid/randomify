@@ -3,16 +3,6 @@ name: Pipeline image
 on:
   pull_request:
     branches: [dev]
-    paths:
-      - 'pipeline/**'
-      - 'packages/shared/**'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'package.json'
-      - 'turbo.json'
-      - 'tsconfig.base.json'
-      - '.dockerignore'
-      - '.github/workflows/pipeline-image.yml'
   schedule:
     - cron: '17 6 * * 1'
 
@@ -24,8 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      pattern: '^(pipeline/|packages/shared/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$|turbo\.json$|tsconfig\.base\.json$|\.dockerignore$|\.github/workflows/(pipeline-image|changes)\.yml$|\.github/scripts/relevant\.sh$)'
+
+  # A required check: skipped counts as passing, and a failed path check runs it anyway.
   image:
     name: Build, smoke test, scan
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.relevant == 'true') }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
