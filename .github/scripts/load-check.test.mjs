@@ -189,7 +189,46 @@ test('the CLI tries again after a held lock and passes once the load runs', asyn
     },
   });
   assert.equal(code, 0);
-  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 2);
+  const runs = calls.filter((c) => c[1] === 'run-task');
+  assert.equal(runs.length, 2);
+  for (const call of runs) {
+    assert.equal(call[call.indexOf('--task-definition') + 1], taskDefinition.taskDefinitionArn);
+  }
+});
+
+test('a held lock is not retried when the budget has no room for another run', async () => {
+  const { code, stdout, calls } = await runCli({
+    env: { BUDGET_MS: '60000' },
+    responses: {
+      'ecs describe-tasks': [stopped(0)],
+      'logs get-log-events': logRead(line('skipped', 0)),
+    },
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /held the lock/);
+  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 1);
+});
+
+test('a log read that errors is tried again', async () => {
+  const { code, stdout } = await runCli({
+    responses: {
+      'logs get-log-events': [
+        { __error: 'ResourceNotFoundException' },
+        ...logRead(line('done', 0)),
+      ],
+    },
+  });
+  assert.equal(code, 0);
+  assert.match(stdout, /could not read the task log: [^]*ResourceNotFoundException/);
+});
+
+test('a log that never reads fails a clean exit', async () => {
+  const { code, stdout } = await runCli({
+    responses: { 'logs get-log-events': [{ __error: 'AccessDenied', __repeat: true }] },
+  });
+  assert.equal(code, 1);
+  assert.match(stdout, /could not read the task log/);
+  assert.match(stdout, /log has no summary line/);
 });
 
 test('the CLI gives up after three held locks', async () => {
@@ -207,16 +246,19 @@ test('the CLI gives up after three held locks', async () => {
 
 test('the CLI stops a load still running at the deadline', async () => {
   const { code, stdout, calls } = await runCli({
-    env: { DEADLINE_MS: '1' },
+    env: { BUDGET_MS: '1' },
     responses: {
       'ecs describe-tasks': [{ ...running, __repeat: true }],
       'after stop-task': [{ ...stopped(143), __repeat: true }],
+      'logs get-log-events': [{ events: [{ message: 'loading' }], __repeat: true }],
     },
   });
   assert.equal(code, 1);
   assert.match(stdout, /still running at the .* deadline and it was stopped/);
   const stop = calls.find((c) => c[1] === 'stop-task');
   assert.equal(stop[stop.indexOf('--reason') + 1], 'load check');
+  assert.equal(calls.filter((c) => c[0] === 'logs').length, 1);
+  assert.equal(calls.filter((c) => c[1] === 'run-task').length, 1);
 });
 
 test('only the staging deploy in a release runs the load, after the smoke check', async () => {
@@ -228,6 +270,6 @@ test('only the staging deploy in a release runs the load, after the smoke check'
   assert.ok(
     deploy.indexOf('Smoke check the live API') < deploy.indexOf('Run the load on the new image'),
   );
-  const deadline = Number(deploy.match(/DEADLINE_MS: '(\d+)'/)[1]);
-  assert.ok(deadline + 2 * 5 * 60_000 + 2 * 60_000 < 60 * 60_000);
+  assert.ok(Number(deploy.match(/BUDGET_MS: '(\d+)'/)[1]) <= 50 * 60_000);
+  assert.doesNotMatch(deploy, /DEADLINE_MS/);
 });

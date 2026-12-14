@@ -19,6 +19,10 @@ export function summary(text) {
 
 const SKIP_RETRIES = 2;
 const SKIP_WAIT_MS = Number(process.env.SKIP_WAIT_MS) || 5 * 60_000;
+const BUDGET_MS = Number(process.env.BUDGET_MS) || 50 * 60_000;
+// Covers stopping a task at its deadline and re-reading a late log.
+const RESERVE_MS = 3 * 60_000;
+const MIN_RUN_MS = 10 * 60_000;
 
 export function judgeExit(exitCode, reason, text = '') {
   const outcome = summary(text)?.outcome;
@@ -62,6 +66,7 @@ export async function checkLoad({
       message: `${taskDefinition.taskDefinitionArn} runs ${actual ?? 'no job container'}, not ${image}`,
     };
   }
+  const end = now() + BUDGET_MS;
   for (let attempt = 0; ; attempt++) {
     log(`running ${taskDefinition.taskDefinitionArn}`);
     const verdict = await runTask({
@@ -73,12 +78,14 @@ export async function checkLoad({
       securityGroup,
       judgeExit,
       logComplete: (text) => summary(text) !== null,
+      deadlineMs: end - now() - RESERVE_MS,
       stopReason: 'load check',
       sleep,
       log,
       now,
     });
-    if (!verdict.skipped || attempt >= SKIP_RETRIES) return verdict;
+    const roomForAnother = now() + SKIP_WAIT_MS + MIN_RUN_MS + RESERVE_MS <= end;
+    if (!verdict.skipped || attempt >= SKIP_RETRIES || !roomForAnother) return verdict;
     log(`${verdict.message}; trying again in ${SKIP_WAIT_MS / 60_000} minutes`);
     await sleep(SKIP_WAIT_MS);
   }

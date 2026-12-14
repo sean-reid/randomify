@@ -75,6 +75,7 @@ export async function runTask({
   securityGroup,
   judgeExit,
   logComplete = () => true,
+  deadlineMs = DEADLINE_MS,
   stopReason,
   sleep,
   log,
@@ -106,7 +107,7 @@ export async function runTask({
   const taskArn = started.tasks[0].taskArn;
   log(`started ${taskArn}`);
 
-  const deadline = now() + DEADLINE_MS;
+  const deadline = now() + deadlineMs;
   let state;
   for (let poll = 0; ; poll++) {
     let exhausted = false;
@@ -130,7 +131,7 @@ export async function runTask({
     if (timedOut) {
       state = {
         outcome: 'fail',
-        message: `the task was still running at the ${DEADLINE_MS / 60_000} minute deadline`,
+        message: `the task was still running at the ${Math.round(deadlineMs / 60_000)} minute deadline`,
       };
     }
     if (exhausted || timedOut) {
