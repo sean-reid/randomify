@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.10.0](https://github.com/sean-reid/randomify/compare/v0.9.0...v0.10.0) (2026-12-14)
+
+
+### Features
+
+* **ci:** run the schema migration as an ECS task in each deploy ([#194](https://github.com/sean-reid/randomify/issues/194)) ([0a10a2c](https://github.com/sean-reid/randomify/commit/0a10a2c20cfbf9ce422369620e04e128c5e18428))
+* **infra:** chain resolve, weights and thumbs after the Sunday refresh ([#196](https://github.com/sean-reid/randomify/issues/196)) ([18a0f63](https://github.com/sean-reid/randomify/commit/18a0f6380b2d28471c1c561ecc1913766826a16b))
+
+
+### Bug Fixes
+
+* **infra:** make out-of-memory kills exit non-zero ([#193](https://github.com/sean-reid/randomify/issues/193)) ([4a5ea9c](https://github.com/sean-reid/randomify/commit/4a5ea9c0b153a8b649bfa390bc4448977dfeaf4b))
+* **infra:** run resolve, weights and thumbs once a day, in order ([#191](https://github.com/sean-reid/randomify/issues/191)) ([1670bae](https://github.com/sean-reid/randomify/commit/1670bae97c2658310018525103f9abbba9acad36))
+
 ## [0.9.0](https://github.com/sean-reid/randomify/compare/v0.8.0...v0.9.0) (2026-12-13)
 
 
