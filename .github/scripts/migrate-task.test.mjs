@@ -10,8 +10,8 @@ import {
   EXIT_ROLES_FAILED,
   judge,
   migrateEnvironment,
-  readLog,
 } from './migrate-task.mjs';
+import { readLog } from './ecs-task.mjs';
 import { stubAws } from './aws-stub.mjs';
 import { withImage } from './deploy-lib.mjs';
 
@@ -172,7 +172,7 @@ test('readLog follows pages and builds the awslogs stream name', async () => {
     calls.push(args);
     return pages[calls.length - 1];
   };
-  assert.equal(await readLog(aws, taskDefinition, taskArn), 'one\ntwo');
+  assert.equal(await readLog(aws, taskDefinition, taskArn, 'migrate'), 'one\ntwo');
   assert.equal(
     calls[0][calls[0].indexOf('--log-stream-name') + 1],
     'migrate/migrate/0123456789abcdef',
