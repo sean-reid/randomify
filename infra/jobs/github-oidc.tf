@@ -96,6 +96,32 @@ data "aws_iam_policy_document" "github_migrate" {
     }
   }
 
+  dynamic "statement" {
+    for_each = { for key, job in local.jobs : key => job if job.environment == each.key && job.job == "load" }
+
+    content {
+      sid       = "RunLoad"
+      actions   = ["ecs:RunTask"]
+      resources = ["${local.job_family_arns[statement.key]}:*"]
+
+      condition {
+        test     = "ArnEquals"
+        variable = "ecs:cluster"
+        values   = [aws_ecs_cluster.jobs.arn]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = { for key, job in local.jobs : key => job if job.environment == each.key && job.job == "load" }
+
+    content {
+      sid       = "ReadLoadLog"
+      actions   = ["logs:GetLogEvents"]
+      resources = ["${aws_cloudwatch_log_group.job[statement.key].arn}:*"]
+    }
+  }
+
   statement {
     sid       = "DescribeMigrate"
     actions   = ["ecs:DescribeTasks", "ecs:StopTask"]
