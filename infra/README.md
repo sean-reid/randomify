@@ -24,7 +24,7 @@ The bootstrap state stays local and is not backed up. If it is lost, run `tofu i
 
 ## Setting a secret
 
-Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for `database-url` run `bin/rotate-neon-role <environment> <role>` with `NEON_API_KEY` and `NEON_PROJECT_ID` set instead, and use this for the others. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
+Applying creates every SecureString parameter with a placeholder. Set the real value out of band, once per parameter; for a role's `database-url` run `bin/rotate-neon-role <environment> <role>` with `NEON_API_KEY` and `NEON_PROJECT_ID` set instead, and use this for the others, `owner/database-url` included. The value is read without echo and without a trailing newline, so it stays out of shell history and the process list:
 
 ```sh
 read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type SecureString \
@@ -41,32 +41,56 @@ The catch-all rule starts as ALERT, so names outside the allow list are logged t
 
 ## Suspected compromise
 
-Work in this order: the first two steps take a minute and stop anything new from running, the rest can follow.
+Steps 1 and 2 stop anything a leaked credential could use; do them first, in order. The commands assume bash or zsh with `AWS_PROFILE=randomify-prod-admin`.
 
-1. Stop the jobs. Apply with no schedules enabled, then stop whatever is still running:
-
-   ```sh
-   tofu apply -var-file=<tfvars> -var image_digest=<digest> -var 'enabled_jobs=[]'
-   for t in $(aws ecs list-tasks --cluster randomify-jobs --query taskArns --output text); do
-     aws ecs stop-task --cluster randomify-jobs --task "$t" --reason incident >/dev/null
-   done
-   ```
-
-2. Lock out GitHub. An inline deny on each GitHub role also stops sessions already issued:
+1. Lock out every role that starts tasks or deploys. An inline deny also stops sessions already issued, and blocks schedules, the production chain and deploys until step 7:
 
    ```sh
-   for r in randomify-github-push randomify-github-migrate-{dev,staging,production}; do
+   for r in randomify-job-scheduler randomify-production-pipeline randomify-github-push \
+     randomify-github-migrate-dev randomify-github-migrate-staging randomify-github-migrate-production; do
      aws iam put-role-policy --role-name "$r" --policy-name incident-lockout \
        --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}'
    done
    ```
 
-   Then revoke the repository's `CLOUDFLARE_API_TOKEN` and `RELEASE_PLEASE_TOKEN` at their source.
+   Revoke the repository's `CLOUDFLARE_API_TOKEN` and `RELEASE_PLEASE_TOKEN` at their source.
 
-3. Rotate every Neon password. For each environment, run `bin/rotate-neon-role <environment> <role>` for refresh, resolve, weights and thumbs, and `bin/rotate-neon-role <environment> api --out <file>` followed by the Hyperdrive update it prints. Reset `neondb_owner` in the Neon console, then write the new URL to `/randomify/<environment>/owner/database-url` as under "Setting a secret" and to `data/musicbrainz/<environment>.env`. Replace the Neon API key in the Keychain item `randomify-neon-api` last.
+2. Stop what is already running, the production chain first so it can't start its next job:
+
+   ```sh
+   sm=arn:aws:states:us-west-2:559650868504:stateMachine:randomify-production-pipeline
+   for e in $(aws stepfunctions list-executions --state-machine-arn "$sm" --status-filter RUNNING \
+     --query 'executions[].executionArn' --output text); do
+     aws stepfunctions stop-execution --execution-arn "$e" >/dev/null
+   done
+   for t in $(aws ecs list-tasks --cluster randomify-jobs --query taskArns --output text); do
+     aws ecs stop-task --cluster randomify-jobs --task "$t" --reason incident >/dev/null
+   done
+   ```
+
+3. Rotate every Neon password. This needs a built pipeline (`pnpm --filter @randomify/pipeline build`), `NEON_API_KEY` from the Keychain item `randomify-neon-api`, and `NEON_PROJECT_ID`. For each environment, run `bin/rotate-neon-role <environment> <role>` for refresh, resolve, weights and thumbs, then `bin/rotate-neon-role <environment> api --out <new file>` and the Hyperdrive update it prints straight away, since the old API password stops working at once. The script reads the owner URL from `data/musicbrainz/<environment>.env`, so reset `neondb_owner` in the Neon console last, put the new URL on that file's `DATABASE_URL=` line, and write it to SSM:
+
+   ```sh
+   read -rs VALUE && printf %s "$VALUE" | aws ssm put-parameter --overwrite --type SecureString \
+     --name /randomify/<environment>/owner/database-url \
+     --key-id alias/randomify-jobs \
+     --value file:///dev/stdin; unset VALUE
+   ```
+
+   Replace the Neon API key itself after that.
 
 4. Find out what happened. GuardDuty findings and the organization CloudTrail live in the log-archive account (`--profile randomify-logs-readonly`); the trail writes to `randomify-org-cloudtrail-341341094082-us-west-2-an`. VPC flow logs are in `randomify-jobs-flow-logs-559650868504-us-west-2`, and DNS queries in `/randomify/jobs/dns-queries`.
 
-5. If data changed, restore the affected Neon branch to a time before the event. Neon keeps seven days of history.
+5. Look for what a leaked deploy role could leave behind. It can register task definitions and write `/randomify/<environment>/pipeline-image`, every job runs its family's latest revision, and the next deploy copies that revision with only the image swapped. Deregister any revision that no deploy or apply of yours registered, and check the image parameter and the ECR images pushed since the event. This lists the newest revisions of every family:
 
-6. Recover. Delete each `incident-lockout` policy with `aws iam delete-role-policy`, release from a commit you've reviewed so the deploy rolls a fresh image out to the jobs, then apply with the usual `enabled_jobs`.
+   ```sh
+   for f in $(aws ecs list-task-definition-families --family-prefix randomify- --status ACTIVE \
+     --query families --output text); do
+     aws ecs list-task-definitions --family-prefix "$f" --sort DESC --max-items 3 \
+       --query taskDefinitionArns --output text
+   done
+   ```
+
+6. If data changed, restore the affected Neon branch to a time before the event. Neon keeps seven days of history.
+
+7. Recover. Delete the lockout from the four GitHub roles with `aws iam delete-role-policy --role-name <role> --policy-name incident-lockout`, release from a commit you've reviewed so each environment gets fresh revisions, then delete it from `randomify-job-scheduler` and `randomify-production-pipeline`.
