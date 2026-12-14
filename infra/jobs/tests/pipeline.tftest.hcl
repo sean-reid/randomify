@@ -182,3 +182,18 @@ run "pipeline_definition" {
     error_message = "the execution timeout is not the worst case of every attempt and rerun"
   }
 }
+
+run "task_image_pulls" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for document in concat(values(data.aws_iam_policy_document.execution), values(data.aws_iam_policy_document.migrate_execution)) :
+      contains(
+        flatten([for statement in document.statement : statement.resources if statement.sid == "PullImages"]),
+        "arn:aws:ecr:us-west-2:733349766148:repository/aws-guardduty-agent-fargate",
+      )
+    ])
+    error_message = "an execution role cannot pull the GuardDuty agent sidecar"
+  }
+}
