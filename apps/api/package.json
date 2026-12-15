@@ -14,10 +14,10 @@
     "postgres": "^4.2.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261202.1",
-    "@electric-sql/pglite": "^0.6.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "@electric-sql/pglite": "^0.6.3",
     "@randomify/pipeline": "workspace:*",
     "vitest": "^5.1.2",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.172.0"
   }
 }
