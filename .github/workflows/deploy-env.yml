@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_MIGRATE_ROLE_ARN }}
           aws-region: us-west-2
@@ -115,7 +115,7 @@ jobs:
           exit 1
       # The deploy's first session may be close to its hour by now.
       - if: inputs.check_load
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_MIGRATE_ROLE_ARN }}
           aws-region: us-west-2
